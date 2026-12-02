@@ -38,6 +38,17 @@ test.beforeAll(async () => {
   viewer = await createMember('viewer', run);
 });
 
+// The server releases a user's locks when it notices that one of their connections closed. Behind the proxies
+// of the deployed environment it notices about 30 s later, so a session left by one case would release the
+// locks taken in the next.
+const noticeMs = /localhost/.test(process.env.ERD_BASE_URL ?? 'http://localhost:4200') ? 1_000 : 35_000;
+
+test.afterEach(async ({ browser }) => {
+  test.setTimeout(test.info().timeout + noticeMs);
+  await Promise.all(browser.contexts().map(context => context.close()));
+  await new Promise(resolve => setTimeout(resolve, noticeMs));
+});
+
 async function newProject(name: string, tables: string[] = []): Promise<string> {
   const projectName = `${name} ${run}`;
   const projectId = await createProject(owner, projectName);

@@ -118,9 +118,9 @@ export async function timeWhenTableAppears(page: Page, key: string, timeout = 20
   return (await handle.jsonValue()) as number;
 }
 
-/** Double-clicks a table on the canvas, as a user would to edit it. */
-export async function doubleClickTable(page: Page, key: string): Promise<void> {
-  const point = await page.evaluate((tableKey: string) => {
+/** Brings a table to the middle of the canvas and returns where it is on the page. */
+async function tablePosition(page: Page, key: string): Promise<{ x: number; y: number }> {
+  return page.evaluate((tableKey: string) => {
     const div = document.getElementById('myDiagramDiv') as any;
     const diagram = div.goDiagram;
     const node = diagram.findNodeForKey(tableKey);
@@ -129,7 +129,36 @@ export async function doubleClickTable(page: Page, key: string): Promise<void> {
     const rect = div.getBoundingClientRect();
     return { x: rect.left + center.x, y: rect.top + center.y };
   }, key);
+}
+
+/** Double-clicks a table on the canvas, as a user would to edit it. */
+export async function doubleClickTable(page: Page, key: string): Promise<void> {
+  const point = await tablePosition(page, key);
   await page.mouse.dblclick(point.x, point.y);
+}
+
+/** Selects a table on the canvas and presses Delete, as a user would to delete it. */
+export async function deleteTable(page: Page, key: string): Promise<void> {
+  const point = await tablePosition(page, key);
+  await page.mouse.click(point.x, point.y);
+  await page.keyboard.press('Delete');
+}
+
+/** Drags a table by the given distance, with the mouse. */
+export async function dragTable(page: Page, key: string, dx: number, dy: number): Promise<void> {
+  const point = await tablePosition(page, key);
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await page.mouse.move(point.x + dx, point.y + dy, { steps: 10 });
+  await page.mouse.up();
+}
+
+/** Where a table is in this browser's diagram model. */
+export async function tableLocation(page: Page, key: string): Promise<{ x: number; y: number }> {
+  return page.evaluate((tableKey: string) => {
+    const diagram = (document.getElementById('myDiagramDiv') as any).goDiagram;
+    return { ...diagram.findNodeForKey(tableKey).data.location };
+  }, key);
 }
 
 export async function openTableEditor(page: Page, key: string): Promise<void> {

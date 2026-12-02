@@ -5,8 +5,9 @@ import { addMember, addTable, createMember, createProject, openSession, timeWhen
 /**
  * What a user perceives: from the click on "Add New Table" in one browser to
  * the table appearing in another member's browser. Unlike the protocol-level
- * measurement (latency/measure-propagation.mjs) this includes the editor's
- * 1.5 s autosave debounce and the rendering. Skipped unless MEASURE=1.
+ * measurement (latency/measure-propagation.mjs) this includes the editor and
+ * the rendering. Adding a table is sent at once; only moves are held for 1.5 s.
+ * Skipped unless MEASURE=1.
  *
  *   MEASURE=1 SAMPLES=30 npx playwright test latency
  */
@@ -30,7 +31,7 @@ test('perceived propagation time of a new table', async ({ browser }) => {
     const appears = timeWhenTableAppears(editorSession.page, `table${i}`);
     const clickedAt = await addTable(ownerSession.page);
     latencies.push((await appears) - clickedAt);
-    // Let the autosave of this table settle before the next click restarts the debounce.
+    // Let the state that acknowledges this table arrive before the next click.
     await ownerSession.page.waitForTimeout(500);
   }
 

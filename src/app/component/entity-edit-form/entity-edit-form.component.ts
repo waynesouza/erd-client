@@ -42,9 +42,9 @@ export class EntityEditFormComponent {
     }
   }
 
+  // Does not close the form: the save may be refused, and then the changes stay here.
   updateEntity(): void {
     this.entityUpdated.emit(this.entity);
-    this.closeModal();
   }
 
   closeModal(): void {

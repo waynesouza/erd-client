@@ -74,7 +74,7 @@ describe('EntityEditFormComponent', () => {
   });
 
   describe('updateEntity', () => {
-    it('should emit the entity and close', () => {
+    it('should emit the entity and leave closing to whoever saves it', () => {
       const updated = jasmine.createSpy('updated');
       const closed = jasmine.createSpy('closed');
       component.entityUpdated.subscribe(updated);
@@ -84,7 +84,7 @@ describe('EntityEditFormComponent', () => {
       component.updateEntity();
 
       expect(updated).toHaveBeenCalledOnceWith(component.entity);
-      expect(closed).toHaveBeenCalled();
+      expect(closed).not.toHaveBeenCalled();
     });
   });
 

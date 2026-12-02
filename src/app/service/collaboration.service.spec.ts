@@ -3,7 +3,9 @@ import { HttpClientTestingModule, HttpTestingController } from '@angular/common/
 import {
   CollaborationMessage,
   CollaborationService,
-  EntityLock
+  EntityLock,
+  OwnLockLost,
+  PatchRejection
 } from './collaboration.service';
 import { StorageService } from './storage.service';
 import { createStorageSpy } from '../../testing/service-doubles';
@@ -198,6 +200,18 @@ describe('CollaborationService', () => {
 
       expect(received?.length).toBe(1);
     });
+
+    it('should record the locks other users took before this client was listening', () => {
+      const service = makeService();
+      const other = makeEntityLock({ entityId: 'entity-1', userEmail: 'grace@erd.com' });
+      const own = makeEntityLock({ entityId: 'entity-2', userEmail: 'ada@erd.com' });
+
+      service.getProjectLocks('project-1').subscribe();
+      httpMock.expectOne(`${BASE_URL}/project-locks/project-1`).flush([other, own]);
+
+      expect(service.isEntityLockedByOtherUser('entity-1')).toBeTrue();
+      expect(currentLocks(service).map(lock => lock.entityId)).toEqual(['entity-1']);
+    });
   });
 
   describe('clearUserLocks', () => {
@@ -367,6 +381,82 @@ describe('CollaborationService', () => {
       }));
 
       expect(currentLocks(service)).toEqual([lock]);
+    });
+
+    it('should ignore the release of a lock the current user released', () => {
+      const service = makeService();
+      const lost: OwnLockLost[] = [];
+      service.ownLockLost$.subscribe(event => lost.push(event));
+
+      [undefined, 'USER'].forEach(reason => service.processCollaborationMessage(message({
+        type: 'ENTITY_UNLOCKED',
+        payload: { entityId: 'entity-1', userEmail: 'ada@erd.com', reason }
+      })));
+
+      expect(lost).toEqual([]);
+    });
+
+    (['EXPIRED', 'DISCONNECTED', 'IMPORT'] as const).forEach(reason => {
+      it(`should tell that the current user lost a lock (${reason})`, () => {
+        const warn = spyOn(console, 'warn');
+        const service = makeService();
+        const lock = makeEntityLock({ entityId: 'entity-1', userEmail: 'grace@erd.com' });
+        seedLocks(service, [lock]);
+        const lost: OwnLockLost[] = [];
+        service.ownLockLost$.subscribe(event => lost.push(event));
+
+        service.processCollaborationMessage(message({
+          type: 'ENTITY_UNLOCKED',
+          payload: { entityId: 'entity-1', userEmail: 'ada@erd.com', reason }
+        }));
+
+        expect(lost).toEqual([{ entityId: 'entity-1', reason }]);
+        expect(warn).toHaveBeenCalledOnceWith('Own lock lost:', 'entity-1', reason);
+        // Another user may already have taken the lock; that one is kept.
+        expect(currentLocks(service)).toEqual([lock]);
+      });
+
+      it(`should only drop the lock when another user lost it (${reason})`, () => {
+        const service = makeService();
+        seedLocks(service, [makeEntityLock({ entityId: 'entity-1', userEmail: 'grace@erd.com' })]);
+        const lost: OwnLockLost[] = [];
+        service.ownLockLost$.subscribe(event => lost.push(event));
+
+        service.processCollaborationMessage(message({
+          type: 'ENTITY_UNLOCKED',
+          payload: { entityId: 'entity-1', userEmail: 'grace@erd.com', reason }
+        }));
+
+        expect(lost).toEqual([]);
+        expect(currentLocks(service)).toEqual([]);
+      });
+    });
+
+    describe('PATCH_REJECTED', () => {
+      const rejection = (userEmail: string) => message({
+        type: 'PATCH_REJECTED',
+        payload: { userEmail, nodeIds: ['entity-1'], linkIds: ['link-1'], reason: 'LOCKED' }
+      });
+
+      it('should tell which changes of the current user were rejected', () => {
+        const service = makeService();
+        const rejections: PatchRejection[] = [];
+        service.patchRejected$.subscribe(event => rejections.push(event));
+
+        service.processCollaborationMessage(rejection('ada@erd.com'));
+
+        expect(rejections).toEqual([{ nodeIds: ['entity-1'], linkIds: ['link-1'] }]);
+      });
+
+      it('should ignore the rejected changes of another user', () => {
+        const service = makeService();
+        const rejections: PatchRejection[] = [];
+        service.patchRejected$.subscribe(event => rejections.push(event));
+
+        service.processCollaborationMessage(rejection('grace@erd.com'));
+
+        expect(rejections).toEqual([]);
+      });
     });
 
     it('should leave the locks untouched when a user joins', () => {

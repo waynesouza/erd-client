@@ -13,9 +13,11 @@ export interface DiagramState {
  * element, so changes made by other collaborators to other tables survive.
  */
 export interface DiagramPatch {
-  upsertNodes: EntityModel[];
+  createdNodes: EntityModel[];
+  updatedNodes: EntityModel[];
   removedNodeIds: string[];
-  upsertLinks: LinkDataModel[];
+  createdLinks: LinkDataModel[];
+  updatedLinks: LinkDataModel[];
   removedLinkIds: string[];
 }
 
@@ -47,8 +49,8 @@ export function snapshotDiagram(entities: EntityModel[], relationships: LinkData
 // Key order and null fields differ between what the backend returns and what
 // the editor builds, so neither may count as a change.
 function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key, field) => {
-    if (field === null) {
+  return JSON.stringify(value, (key, field) => {
+    if (field === null || isGoJsKey(key)) {
       return undefined;
     }
     if (typeof field === 'object' && !Array.isArray(field)) {
@@ -61,47 +63,113 @@ function canonical(value: unknown): string {
   });
 }
 
+/** Whether two versions of a table differ in nothing but their position. */
+export function isSameStructure(one: EntityModel, other: EntityModel): boolean {
+  return canonical({ ...one, location: null }) === canonical({ ...other, location: null });
+}
+
 // Elements without an id (links saved before links had one) cannot be addressed
 // by a patch, so they are left out of it.
-function changedElements<T extends Identified>(base: T[], local: T[]): T[] {
-  const before = new Map(base.filter(element => element.id).map(element => [element.id, canonical(element)]));
-  return local.filter(element => element.id && before.get(element.id) !== canonical(element));
+function identified<T extends Identified>(elements: T[]): T[] {
+  return elements.filter(element => element.id);
+}
+
+function createdElements<T extends Identified>(base: T[], local: T[]): T[] {
+  const before = new Set(base.map(element => element.id));
+  return identified(local).filter(element => !before.has(element.id));
+}
+
+function updatedElements<T extends Identified>(base: T[], local: T[]): T[] {
+  const before = new Map(identified(base).map(element => [element.id, canonical(element)]));
+  return local.filter(element => before.has(element.id) && before.get(element.id) !== canonical(element));
 }
 
 function removedIds<T extends Identified>(base: T[], local: T[]): string[] {
   const kept = new Set(local.map(element => element.id));
-  return base.filter(element => element.id && !kept.has(element.id)).map(element => element.id);
+  return identified(base).filter(element => !kept.has(element.id)).map(element => element.id);
 }
 
 export function diffDiagram(base: DiagramState, local: DiagramState): DiagramPatch {
   return {
-    upsertNodes: changedElements(base.entities, local.entities),
+    createdNodes: createdElements(base.entities, local.entities),
+    updatedNodes: updatedElements(base.entities, local.entities),
     removedNodeIds: removedIds(base.entities, local.entities),
-    upsertLinks: changedElements(base.relationships, local.relationships),
+    createdLinks: createdElements(base.relationships, local.relationships),
+    updatedLinks: updatedElements(base.relationships, local.relationships),
     removedLinkIds: removedIds(base.relationships, local.relationships)
   };
 }
 
 export function isEmptyPatch(patch: DiagramPatch): boolean {
-  return patch.upsertNodes.length === 0 && patch.removedNodeIds.length === 0
-    && patch.upsertLinks.length === 0 && patch.removedLinkIds.length === 0;
+  return patch.createdNodes.length === 0 && patch.updatedNodes.length === 0 && patch.removedNodeIds.length === 0
+    && patch.createdLinks.length === 0 && patch.updatedLinks.length === 0 && patch.removedLinkIds.length === 0;
 }
 
-function mergeById<T extends Identified>(current: T[], upserts: T[], removed: string[]): T[] {
+// An update to an element that is gone is dropped: another collaborator deleted
+// it, and applying the update would bring it back.
+function mergeById<T extends Identified>(current: T[], created: T[], updated: T[], removed: string[]): T[] {
   const removedSet = new Set(removed);
-  const upsertsById = new Map(upserts.map(element => [element.id, element]));
+  const changes = new Map([...updated, ...created].map(element => [element.id, element]));
   const known = new Set(current.map(element => element.id));
 
   return current
-    .filter(element => !removedSet.has(element.id))
-    .map(element => upsertsById.get(element.id) ?? element)
-    .concat(upserts.filter(element => !known.has(element.id) && !removedSet.has(element.id)));
+    .map(element => changes.get(element.id) ?? element)
+    .concat(created.filter(element => !known.has(element.id)))
+    .filter(element => !removedSet.has(element.id));
 }
 
-/** Same merge rule as the backend, used to replay pending local changes on a newer server state. */
+// Links name their tables by key, so they follow a table that was renamed. A name
+// another table still has is left as it is.
+function followRenames(links: LinkDataModel[], before: EntityModel[], after: EntityModel[]): LinkDataModel[] {
+  const keyBefore = new Map(before.map(entity => [entity.id, entity.key]));
+  const renamed = new Map(after.map(entity => [keyBefore.get(entity.id) ?? entity.key, entity.key]));
+  after.forEach(entity => renamed.delete(entity.key));
+
+  return links.map(link => ({
+    ...link,
+    from: renamed.get(link.from) ?? link.from,
+    to: renamed.get(link.to) ?? link.to
+  }));
+}
+
+function withoutDanglingLinks(links: LinkDataModel[], entities: EntityModel[]): LinkDataModel[] {
+  const keys = new Set(entities.map(entity => entity.key));
+  return links.filter(link => keys.has(link.from) && keys.has(link.to));
+}
+
+/** Same merge rules as the backend, used to replay pending local changes on a newer server state. */
 export function applyDiagramPatch(state: DiagramState, patch: DiagramPatch): DiagramState {
-  return {
-    entities: mergeById(state.entities, patch.upsertNodes, patch.removedNodeIds),
-    relationships: mergeById(state.relationships, patch.upsertLinks, patch.removedLinkIds)
-  };
+  const entities = mergeById(state.entities, patch.createdNodes, patch.updatedNodes, patch.removedNodeIds);
+  // A link change that names a missing table is dropped before the merge, so it
+  // does not take the current link with it.
+  const relationships = mergeById(
+    followRenames(state.relationships, state.entities, entities),
+    withoutDanglingLinks(patch.createdLinks, entities),
+    withoutDanglingLinks(patch.updatedLinks, entities),
+    patch.removedLinkIds
+  );
+  return { entities, relationships: withoutDanglingLinks(relationships, entities) };
+}
+
+function revertById<T extends Identified>(local: T[], base: T[], ids: string[]): T[] {
+  const reverted = base.filter(element => ids.includes(element.id));
+  const versions = new Map(reverted.map(element => [element.id, element]));
+  const known = new Set(local.map(element => element.id));
+
+  return local
+    .filter(element => !ids.includes(element.id) || versions.has(element.id))
+    .map(element => versions.get(element.id) ?? element)
+    .concat(reverted.filter(element => !known.has(element.id)));
+}
+
+/**
+ * Takes the given elements back to their version in the base state; the ones it
+ * does not have are dropped. Links that followed a rename undone here follow it back.
+ */
+export function revertElements(
+  local: DiagramState, base: DiagramState, nodeIds: string[], linkIds: string[]
+): DiagramState {
+  const entities = revertById(local.entities, base.entities, nodeIds);
+  const links = followRenames(local.relationships, local.entities, entities);
+  return { entities, relationships: withoutDanglingLinks(revertById(links, base.relationships, linkIds), entities) };
 }

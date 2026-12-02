@@ -1,6 +1,6 @@
-import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+import { ComponentFixture, TestBed, discardPeriodicTasks, fakeAsync, tick } from '@angular/core/testing';
 import * as go from 'gojs';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { DiagramComponent } from './diagram.component';
 import { DiagramRendererService } from './diagram-renderer.service';
 import { StompClientFactory } from './stomp-client.factory';
@@ -1027,6 +1027,93 @@ describe('DiagramComponent', () => {
 
       expect(stompClient.published.length).toBe(1);
     }));
+
+    describe('discrete actions', () => {
+      const published = () => stompClient.published.map(frame => JSON.parse(frame.body));
+      const move = (x: number) => {
+        component.entities[0].location = { x, y: 0 };
+        component.onDiagramModified();
+      };
+
+      beforeEach(fakeAsync(() => {
+        diagramSpy.getDiagram.and.returnValue(of({
+          nodeDataArray: [
+            makeEntity({ id: 'e1', key: 'Customer', items: [makeAttribute(), makeAttribute({ name: 'Invoice_id', pk: false, fk: true })] }),
+            makeEntity({ id: 'e2', key: 'Invoice' })
+          ],
+          linkDataArray: [{ id: 'l1', from: 'Customer', to: 'Invoice', text: '1:N', toText: 1 }]
+        }));
+        component.ngOnInit();
+        shared.projectIdSubject.next('project-1');
+        tick(100);
+        stompClient.connected = true;
+        component.canEdit = true;
+      }));
+
+      const actions: Record<string, () => void> = {
+        'adding a table': () => component.addEntity(),
+        'saving a table': () => component.handleSave(makeEntity({ id: 'e2', key: 'Bill' })),
+        'deleting a table': () => component.handleRemove('e2'),
+        'removing a relationship': () => component.removeRelationship('l1'),
+        'creating a 1:N relationship': () => {
+          component.selectRelationshipType('1:N');
+          component.entityClicked(component.entities[1]);
+          component.entityClicked(component.entities[0]);
+        },
+        'creating an N:N relationship': () => {
+          component.selectRelationshipType('N:N');
+          component.entityClicked(component.entities[0]);
+          component.entityClicked(component.entities[1]);
+        }
+      };
+
+      Object.entries(actions).forEach(([name, act]) => {
+        it(`should send ${name} at once, in a single patch`, fakeAsync(() => {
+          act();
+          // As GoJS does after the model is replaced.
+          component.onDiagramModified();
+          tick(0);
+
+          expect(published().length).toBe(1);
+          discardPeriodicTasks();
+        }));
+
+        it(`should send a pending move together with ${name}`, fakeAsync(() => {
+          move(70);
+          tick(500);
+          expect(published().length).toBe(0);
+
+          act();
+          tick(0);
+
+          expect(published().length).toBe(1);
+          expect(published()[0].updatedNodes.find((node: EntityModel) => node.id === 'e1').location)
+            .toEqual({ x: 70, y: 0 });
+          discardPeriodicTasks();
+        }));
+      });
+
+      it('should still hold a move for 1.5 seconds', fakeAsync(() => {
+        move(70);
+        tick(1499);
+        expect(published().length).toBe(0);
+
+        tick(1);
+        expect(published().length).toBe(1);
+      }));
+
+      it('should hold the moves made after an action was sent', fakeAsync(() => {
+        component.addEntity();
+        tick(0);
+
+        move(70);
+        tick(1499);
+        expect(published().length).toBe(1);
+
+        tick(1);
+        expect(published().length).toBe(2);
+      }));
+    });
   });
 
   describe('subscribeToProjectTopics', () => {
@@ -1319,13 +1406,49 @@ describe('DiagramComponent', () => {
     it('should lock the entity and open the editor', () => {
       component.canEdit = true;
       component.projectId = 'project-1';
+      component.entities = [makeEntity({ id: 'entity-1', key: 'Customer' })];
       collaboration.lockEntity.and.returnValue(of(makeEntityLock()));
 
       component.showTableEditorModal(entity);
 
       expect(collaboration.lockEntity).toHaveBeenCalledOnceWith('entity-1', 'project-1');
-      expect(component.selectedEntity).toBe(entity);
+      expect(component.selectedEntity).toEqual(component.entities[0]);
       expect(component.isEntityEditorModalOpen).toBeTrue();
+    });
+
+    it('should edit a copy, so nothing reaches the diagram before it is saved', () => {
+      component.canEdit = true;
+      component.entities = [makeEntity({ id: 'entity-1', key: 'Customer' })];
+
+      component.showTableEditorModal(component.entities[0]);
+      component.selectedEntity.key = 'Client';
+      component.selectedEntity.items[0].name = 'code';
+
+      expect(component.entities[0].key).toBe('Customer');
+      expect(component.entities[0].items[0].name).toBe('id');
+    });
+
+    it('should edit the version of the table the diagram has once it is locked', () => {
+      component.canEdit = true;
+      component.entities = [makeEntity({ id: 'entity-1', key: 'renamed_meanwhile' })];
+
+      component.showTableEditorModal(entity);
+
+      expect(component.selectedEntity.key).toBe('renamed_meanwhile');
+    });
+
+    it('should release the lock of a table that was deleted while it was being locked', () => {
+      component.canEdit = true;
+      component.projectId = 'project-1';
+      component.entities = [];
+
+      component.showTableEditorModal(entity);
+
+      expect(component.isEntityEditorModalOpen).toBeFalse();
+      expect(collaboration.unlockEntity).toHaveBeenCalledOnceWith('entity-1', 'project-1');
+      expect(dialogs.alert).toHaveBeenCalledOnceWith(
+        'The table "Customer" was deleted by another collaborator, so it can no longer be edited.'
+      );
     });
 
     it('should offer a recovery path when the lock fails', fakeAsync(() => {
@@ -1361,12 +1484,14 @@ describe('DiagramComponent', () => {
       collaboration.forceCleanupStaleLocks.and.returnValue(of(undefined));
       collaboration.getProjectLocks.and.returnValue(of([]));
       collaboration.lockEntity.and.returnValue(of(makeEntityLock()));
+      component.entities = [makeEntity({ id: 'entity-1', key: 'Customer' })];
 
       fail();
       tick(500);
 
-      expect(component.selectedEntity).toBe(entity);
+      expect(component.selectedEntity).toEqual(component.entities[0]);
       expect(component.isEntityEditorModalOpen).toBeTrue();
+      discardPeriodicTasks();
     }));
 
     it('should report a retry that also fails', fakeAsync(() => {
@@ -1406,7 +1531,7 @@ describe('DiagramComponent', () => {
 
       component.handleSave(updated);
 
-      expect(component.entities[0]).toBe(updated);
+      expect(component.entities[0]).toEqual(updated);
       expect(component.relationships[0].from).toBe('Client');
       expect(component.relationships[1].to).toBe('Client');
       expect(component.showTableEditor).toBeFalse();
@@ -1421,6 +1546,118 @@ describe('DiagramComponent', () => {
 
       expect(component.relationships[0].from).toBe('Order');
       expect(component.relationships[0].to).toBe('Invoice');
+    });
+
+    it('should keep the position of a table that was moved while it was being edited', () => {
+      withDiagram();
+      component.entities = [makeEntity({ id: 'e1', location: { x: 90, y: 80 } })];
+
+      component.handleSave(makeEntity({ id: 'e1', key: 'Client', location: { x: 0, y: 0 } }));
+
+      expect(component.entities[0].location).toEqual({ x: 90, y: 80 });
+    });
+
+    describe('with the editor open', () => {
+      beforeEach(() => {
+        withDiagram();
+        component.canEdit = true;
+        component.projectId = 'project-1';
+        component.entities = [makeEntity({ id: 'e1', key: 'Customer' })];
+        component.showTableEditorModal(component.entities[0]);
+        component.selectedEntity.key = 'Client';
+        collaboration.lockEntity.calls.reset();
+      });
+
+      it('should claim the lock, save and release it', () => {
+        component.handleSave(component.selectedEntity);
+
+        expect(collaboration.lockEntity).toHaveBeenCalledOnceWith('e1', 'project-1');
+        expect(component.entities[0].key).toBe('Client');
+        expect(component.isEntityEditorModalOpen).toBeFalse();
+        expect(collaboration.unlockEntity).toHaveBeenCalledOnceWith('e1', 'project-1');
+        expect(dialogs.alert).not.toHaveBeenCalled();
+      });
+
+      it('should save once the lock that was lost is regained', () => {
+        (component as unknown as { handleOwnLockLost(l: unknown): void })
+          .handleOwnLockLost({ entityId: 'e1', reason: 'EXPIRED' });
+
+        component.handleSave(component.selectedEntity);
+
+        expect(component.entities[0].key).toBe('Client');
+        expect(component.isEntityEditorModalOpen).toBeFalse();
+      });
+
+      it('should save nothing and keep the editor open when another user holds the lock', () => {
+        collaboration.lockEntity.and.returnValue(throwError(() => ({ status: 400 })));
+        collaboration.isEntityLockedByOtherUser.and.returnValue(true);
+        collaboration.getProjectLocks.and.callFake(() => {
+          component.lockedEntities = [makeEntityLock({ entityId: 'e1', userName: 'Grace Hopper' })];
+          return of(component.lockedEntities);
+        });
+
+        component.handleSave(component.selectedEntity);
+
+        expect(component.entities[0].key).toBe('Customer');
+        expect(component.isEntityEditorModalOpen).toBeTrue();
+        expect(component.selectedEntity.key).toBe('Client');
+        expect(collaboration.unlockEntity).not.toHaveBeenCalled();
+        const message = dialogs.alert.calls.mostRecent().args[0] as string;
+        expect(message).toContain('Your changes were not saved: Grace Hopper is editing the table "Customer" now.');
+        expect(message).toContain('👤 Being edited by: Grace Hopper');
+      });
+
+      it('should save nothing when the lock cannot be confirmed', () => {
+        collaboration.lockEntity.and.returnValue(throwError(() => ({ status: 0 })));
+        collaboration.getProjectLocks.and.returnValue(throwError(() => ({ status: 0 })));
+
+        component.handleSave(component.selectedEntity);
+
+        expect(component.entities[0].key).toBe('Customer');
+        expect(component.isEntityEditorModalOpen).toBeTrue();
+        expect(dialogs.alert).toHaveBeenCalledOnceWith(
+          'Your changes were not saved: the lock of the table "Customer" could not be obtained. Please try again. '
+          + 'They are still in the editor.'
+        );
+      });
+
+      it('should not save a table that is gone', () => {
+        component.entities = [];
+
+        component.handleSave(component.selectedEntity);
+
+        expect(component.entities).toEqual([]);
+        expect(component.isEntityEditorModalOpen).toBeFalse();
+        expect(dialogs.alert).toHaveBeenCalledOnceWith(
+          'The table "Customer" was deleted by another collaborator, so it can no longer be edited.'
+        );
+      });
+
+      it('should not save when the editor is closed before the lock is claimed', () => {
+        const claim = new Subject<unknown>();
+        collaboration.lockEntity.and.returnValue(claim);
+
+        component.handleSave(component.selectedEntity);
+        component.closeEntityEditorModal();
+        claim.next({});
+
+        expect(component.entities[0].key).toBe('Customer');
+      });
+
+      it('should save only once when asked again before the lock is claimed', () => {
+        const first = new Subject<unknown>();
+        const second = new Subject<unknown>();
+        collaboration.lockEntity.and.returnValues(first, second);
+
+        component.handleSave(component.selectedEntity);
+        component.handleSave(component.selectedEntity);
+        first.next({});
+        expect(component.entities[0].key).toBe('Customer');
+        second.next({});
+
+        expect(component.entities[0].key).toBe('Client');
+        expect(collaboration.unlockEntity).toHaveBeenCalledTimes(1);
+      });
     });
   });
 
@@ -1467,6 +1704,184 @@ describe('DiagramComponent', () => {
       component.handleRemove('e1');
 
       expect(component.relationships.map(r => r.id)).toEqual(['rel-2']);
+    });
+  });
+
+  describe('changes to tables someone else is editing', () => {
+    const lock = (entityId: string) => {
+      component.lockedEntities = [makeEntityLock({ entityId, userName: 'Grace Hopper' })];
+      collaboration.isEntityLockedByOtherUser.and.callFake((id: string) => id === entityId);
+    };
+    const message = () => dialogs.alert.calls.mostRecent().args[0] as string;
+    const snapshot = () => JSON.stringify([component.entities, component.relationships]);
+
+    beforeEach(() => {
+      withDiagram();
+      component.canEdit = true;
+      component.entities = [
+        makeEntity({
+          id: 'orders', key: 'orders', location: { x: 1, y: 1 },
+          items: [makeAttribute(), makeAttribute({ name: 'users_id', pk: false, fk: true })]
+        }),
+        makeEntity({ id: 'users', key: 'users', location: { x: 2, y: 2 } }),
+        makeEntity({ id: 'cities', key: 'cities', location: { x: 3, y: 3 } })
+      ];
+      component.relationships = [relationship({ id: 'l1', from: 'orders', to: 'users' })];
+    });
+
+    describe('deleting a table', () => {
+      it('should be refused when the table is locked', () => {
+        lock('users');
+        const before = snapshot();
+
+        component.handleRemove('users');
+
+        expect(snapshot()).toBe(before);
+        expect(message()).toContain('The table "users" was not deleted: Grace Hopper is editing it.');
+        expect(message()).toContain('📊 Entity: users\n👤 Being edited by: Grace Hopper\n⏰ Locked since:');
+      });
+
+      it('should be refused when a table that references it is locked', () => {
+        lock('orders');
+        const before = snapshot();
+
+        component.handleRemove('users');
+
+        expect(snapshot()).toBe(before);
+        expect(message()).toContain(
+          'The table "users" was not deleted: the foreign key column "users_id" would be removed from "orders", '
+          + 'which Grace Hopper is editing.'
+        );
+      });
+
+      it('should go ahead when neither is locked by someone else', () => {
+        lock('cities');
+
+        component.handleRemove('users');
+
+        expect(component.entities.map(entity => entity.id)).toEqual(['orders', 'cities']);
+        expect(dialogs.alert).not.toHaveBeenCalled();
+      });
+
+      it('should still be refused when the holder is not known', () => {
+        lock('users');
+        component.lockedEntities = [];
+
+        component.handleRemove('users');
+
+        expect(dialogs.alert)
+          .toHaveBeenCalledOnceWith('The table "users" was not deleted: another collaborator is editing it.');
+      });
+    });
+
+    describe('creating a relationship', () => {
+      const create = (type: '1:1' | '1:N' | 'N:N', source: number, target: number) => {
+        component.selectRelationshipType(type);
+        component.entityClicked(component.entities[source]);
+        component.entityClicked(component.entities[target]);
+      };
+
+      (['1:1', '1:N'] as const).forEach(type => {
+        it(`should be refused when the source table is locked (${type})`, () => {
+          lock('users');
+          const before = snapshot();
+
+          create(type, 1, 2);
+
+          expect(snapshot()).toBe(before);
+          expect(message()).toContain(
+            'The relationship was not created: the foreign key column "cities_id" would be added to "users", '
+            + 'which Grace Hopper is editing.'
+          );
+          expect(component.selectedRelationshipType).toBeNull();
+        });
+
+        it(`should go ahead when only the target table is locked (${type})`, () => {
+          lock('cities');
+
+          create(type, 1, 2);
+
+          expect(component.relationships.length).toBe(2);
+          expect(dialogs.alert).not.toHaveBeenCalled();
+        });
+      });
+
+      it('should go ahead for an N:N relationship, which changes neither table', () => {
+        lock('users');
+
+        create('N:N', 1, 2);
+
+        expect(component.entities.map(entity => entity.key)).toContain('users_cities');
+        expect(component.relationships.length).toBe(3);
+        expect(dialogs.alert).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('removing a relationship', () => {
+      it('should be refused when the table that would lose its foreign key is locked', () => {
+        lock('orders');
+        const before = snapshot();
+
+        component.removeRelationship('l1');
+
+        expect(snapshot()).toBe(before);
+        expect(message()).toContain(
+          'The relationship between "orders" and "users" was not removed: that would remove a foreign key column '
+          + 'from "orders", which Grace Hopper is editing.'
+        );
+      });
+
+      it('should be refused when the associative table it would remove is locked', () => {
+        component.selectRelationshipType('N:N');
+        component.entityClicked(component.entities[1]);
+        component.entityClicked(component.entities[2]);
+        const join = component.entities[3];
+        lock(join.id);
+        const before = snapshot();
+
+        component.removeRelationship(component.relationships[1].id);
+
+        expect(snapshot()).toBe(before);
+        expect(message()).toContain('that would remove the table "users_cities", which Grace Hopper is editing.');
+      });
+
+      it('should go ahead when only the other table is locked', () => {
+        lock('users');
+
+        component.removeRelationship('l1');
+
+        expect(component.relationships).toEqual([]);
+        expect(component.entities[0].items.map(item => item.name)).toEqual(['id']);
+        expect(dialogs.alert).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('deleting a selection', () => {
+      it('should delete what is allowed and list what was left', () => {
+        lock('orders');
+
+        component.removeSelection(['users', 'cities', 'orders'], ['l1']);
+
+        expect(component.entities.map(entity => entity.id)).toEqual(['orders', 'users']);
+        expect(component.relationships.length).toBe(1);
+        expect(dialogs.alert).toHaveBeenCalledTimes(1);
+        const reasons = message().split('\n\n')[0].split('\n');
+        expect(reasons.length).toBe(3);
+        expect(reasons[0]).toContain('The table "users" was not deleted');
+        expect(reasons[1]).toContain('The table "orders" was not deleted');
+        expect(reasons[2]).toContain('The relationship between "orders" and "users" was not removed');
+        // The details of a table come only once.
+        expect(message().match(/📊/g)?.length).toBe(1);
+      });
+
+      it('should leave the remaining tables where they are', () => {
+        component.locations = component.entities.map(entity => ({ ...entity.location }));
+        component.relationships.push(relationship({ id: 'l2', from: 'users', to: 'cities' }));
+
+        component.removeSelection(['orders'], ['l2']);
+
+        expect(component.entities.map(entity => [entity.id, entity.location.x])).toEqual([['users', 2], ['cities', 3]]);
+      });
     });
   });
 
@@ -1732,12 +2147,15 @@ describe('DiagramComponent', () => {
 
       component.receiveMessageAndRemakeDiagram({
         body: JSON.stringify({
-          nodeDataArray: [{ id: 'e1', key: 'Customer', items: [], location: { x: 3, y: 4 } }],
+          nodeDataArray: [
+            { id: 'e1', key: 'Customer', items: [], location: { x: 3, y: 4 } },
+            { id: 'e2', key: 'Invoice', items: [], location: { x: 5, y: 6 } }
+          ],
           linkDataArray: [relationship()]
         })
       });
 
-      expect(component.entities.length).toBe(1);
+      expect(component.entities.length).toBe(2);
       expect(component.relationships.length).toBe(1);
       expect(component.locations[0].x).toBe(3);
     });
@@ -1776,6 +2194,17 @@ describe('DiagramComponent', () => {
       });
 
       expect(component.entities.map(entity => entity.key)).toEqual(['customers', 'invoices']);
+    });
+
+    it('should keep a table another user deleted deleted, even if it was moved here meanwhile', () => {
+      withDiagram();
+      const users = { id: 'e1', key: 'users', items: [], location: { x: 0, y: 0 } };
+      component.receiveMessageAndRemakeDiagram({ body: JSON.stringify({ nodeDataArray: [users], linkDataArray: [] }) });
+      component.entities[0].location = { x: 70, y: 0 };
+
+      component.receiveMessageAndRemakeDiagram({ body: JSON.stringify({ nodeDataArray: [], linkDataArray: [] }) });
+
+      expect(component.entities).toEqual([]);
     });
 
     it('should show the NOT NULL of the columns as the server stores it', () => {
@@ -1863,6 +2292,272 @@ describe('DiagramComponent', () => {
     });
   });
 
+  describe('the open editor and the states of the server', () => {
+    const table = (overrides: Partial<EntityModel> = {}) => makeEntity({ id: 'e1', key: 'users', ...overrides });
+    const receive = (...tables: EntityModel[]) =>
+      component.receiveMessageAndRemakeDiagram({ body: JSON.stringify({ nodeDataArray: tables, linkDataArray: [] }) });
+
+    beforeEach(() => {
+      withDiagram();
+      component.canEdit = true;
+      component.projectId = 'project-1';
+      receive(table());
+      component.showTableEditorModal(component.entities[0]);
+    });
+
+    it('should close it when the table is gone, releasing the lock', () => {
+      component.selectedRelationshipType = '1:N';
+      component.selectedEntity.key = 'typing';
+
+      receive();
+
+      expect(component.isEntityEditorModalOpen).toBeFalse();
+      expect(component.selectedEntity).toEqual({});
+      expect(component.selectedRelationshipType).toBeNull();
+      expect(collaboration.unlockEntity).toHaveBeenCalledOnceWith('e1', 'project-1');
+      expect(dialogs.alert).toHaveBeenCalledOnceWith(
+        'The table "users" was deleted by another collaborator, so it can no longer be edited.'
+      );
+    });
+
+    it('should leave it alone when only other tables changed', () => {
+      component.selectedEntity.key = 'typing';
+
+      receive(table(), makeEntity({ id: 'e2', key: 'orders' }));
+
+      expect(component.selectedEntity.key).toBe('typing');
+      expect(dialogs.alert).not.toHaveBeenCalled();
+    });
+
+    it('should leave it alone when the table was only moved', () => {
+      component.selectedEntity.key = 'typing';
+
+      receive(table({ location: { x: 70, y: 0 } }));
+
+      expect(component.selectedEntity.key).toBe('typing');
+      expect(dialogs.alert).not.toHaveBeenCalled();
+    });
+
+    it('should reload the table when the user has not changed it yet', () => {
+      receive(table({ key: 'clients' }));
+
+      expect(component.selectedEntity.key).toBe('clients');
+      expect(component.isEntityEditorModalOpen).toBeTrue();
+      expect(dialogs.alert).not.toHaveBeenCalled();
+    });
+
+    it('should keep the changes of the user and warn, once, that the table changed', () => {
+      component.selectedEntity.key = 'typing';
+
+      receive(table({ key: 'clients' }));
+      receive(table({ key: 'clients' }));
+
+      expect(component.selectedEntity.key).toBe('typing');
+      expect(dialogs.alert).toHaveBeenCalledOnceWith(
+        'The table "clients" was changed by another collaborator while you were editing it. '
+        + 'Your changes are still in the editor; saving them replaces the other ones.'
+      );
+    });
+  });
+
+  describe('the lock of the open editor', () => {
+    const message = () => dialogs.alert.calls.mostRecent().args[0] as string;
+
+    function open(): void {
+      component.ngOnInit();
+      tick(100);
+      component.canEdit = true;
+      component.projectId = 'project-1';
+      component.entities = [makeEntity({ id: 'e1', key: 'users' })];
+      component.showTableEditorModal(component.entities[0]);
+      collaboration.lockEntity.calls.reset();
+    }
+
+    it('should be renewed every 2 minutes until the editor closes', fakeAsync(() => {
+      open();
+
+      tick(119999);
+      expect(collaboration.lockEntity).not.toHaveBeenCalled();
+      tick(1);
+      expect(collaboration.lockEntity).toHaveBeenCalledOnceWith('e1', 'project-1');
+      tick(120000);
+      expect(collaboration.lockEntity).toHaveBeenCalledTimes(2);
+
+      component.closeEntityEditorModal();
+      tick(240000);
+      expect(collaboration.lockEntity).toHaveBeenCalledTimes(2);
+    }));
+
+    it('should not be renewed after the component is gone', fakeAsync(() => {
+      open();
+
+      component.ngOnDestroy();
+      tick(240000);
+
+      expect(collaboration.lockEntity).not.toHaveBeenCalled();
+    }));
+
+    it('should be renewed again after a failure that says nothing about it', fakeAsync(() => {
+      open();
+      collaboration.lockEntity.and.returnValue(throwError(() => ({ status: 0 })));
+
+      tick(240000);
+
+      expect(collaboration.lockEntity).toHaveBeenCalledTimes(2);
+      expect(dialogs.alert).not.toHaveBeenCalled();
+      component.closeEntityEditorModal();
+    }));
+
+    it('should be given as lost, once, when another user holds it on renewal', fakeAsync(() => {
+      open();
+      component.lockedEntities = [makeEntityLock({ entityId: 'e1', userName: 'Grace Hopper' })];
+      collaboration.lockEntity.and.returnValue(throwError(() => ({ status: 400 })));
+
+      tick(240000);
+
+      expect(collaboration.lockEntity).toHaveBeenCalledTimes(1);
+      expect(dialogs.alert).toHaveBeenCalledTimes(1);
+      expect(message()).toContain('You no longer hold the lock of the table "users"');
+      expect(message()).toContain('👤 Being edited by: Grace Hopper');
+      expect(component.isEntityEditorModalOpen).toBeTrue();
+    }));
+
+    (['EXPIRED', 'DISCONNECTED'] as const).forEach(reason => {
+      it(`should be reported as lost, with the editor still open (${reason})`, fakeAsync(() => {
+        open();
+        component.selectedEntity.key = 'typing';
+
+        collaboration.ownLockLost$.next({ entityId: 'e1', reason });
+
+        expect(dialogs.alert).toHaveBeenCalledOnceWith(
+          'You no longer hold the lock of the table "users", so other collaborators may edit it. '
+          + 'Your changes are still in the editor, and the lock will be requested again when you save them.'
+        );
+        expect(component.isEntityEditorModalOpen).toBeTrue();
+        expect(component.selectedEntity.key).toBe('typing');
+        component.closeEntityEditorModal();
+      }));
+    });
+
+    it('should not be reported when an import released it, since the editor is closed anyway', fakeAsync(() => {
+      open();
+
+      collaboration.ownLockLost$.next({ entityId: 'e1', reason: 'IMPORT' });
+
+      expect(dialogs.alert).not.toHaveBeenCalled();
+      component.closeEntityEditorModal();
+    }));
+
+    it('should not be confused with the lock of another table', fakeAsync(() => {
+      open();
+
+      collaboration.ownLockLost$.next({ entityId: 'e2', reason: 'EXPIRED' });
+
+      expect(dialogs.alert).not.toHaveBeenCalled();
+      component.closeEntityEditorModal();
+    }));
+
+    it('should not be reported once the editor is closed', fakeAsync(() => {
+      open();
+      component.closeEntityEditorModal();
+
+      collaboration.ownLockLost$.next({ entityId: 'e1', reason: 'EXPIRED' });
+
+      expect(dialogs.alert).not.toHaveBeenCalled();
+    }));
+  });
+
+  describe('revertRejected', () => {
+    const users = makeEntity({ id: 'e1', key: 'users' });
+    const orders = makeEntity({ id: 'e2', key: 'orders' });
+    const link = { id: 'l1', from: 'orders', to: 'users', text: '1:N', toText: 1 };
+    const message = () => dialogs.alert.calls.mostRecent().args[0] as string;
+    const receive = (nodeDataArray: EntityModel[], linkDataArray: unknown[]) =>
+      component.receiveMessageAndRemakeDiagram({ body: JSON.stringify({ nodeDataArray, linkDataArray }) });
+    const pending = () => {
+      stompClient.published.length = 0;
+      component.sendToServer();
+      return stompClient.published.length;
+    };
+
+    beforeEach(fakeAsync(() => {
+      component.ngOnInit();
+      tick(100);
+      withDiagram();
+      stompClient.connected = true;
+      receive([users, orders], [link]);
+      component.lockedEntities = [makeEntityLock({ entityId: 'e1', userName: 'Grace Hopper' })];
+      collaboration.isEntityLockedByOtherUser.and.callFake((id: string) => id === 'e1');
+    }));
+
+    it('should take a rejected rename back, with its links, and tell who is editing the table', () => {
+      component.handleSave(makeEntity({ id: 'e1', key: 'customers' }));
+      dialogs.alert.calls.reset();
+
+      collaboration.patchRejected$.next({ nodeIds: ['e1'], linkIds: ['l1'] });
+
+      expect(component.entities.map(entity => entity.key)).toEqual(['users', 'orders']);
+      expect(component.relationships).toEqual([link]);
+      expect(pending()).toBe(0);
+      expect(message()).toContain(
+        'Some of your changes were undone because other collaborators are editing these tables:\n'
+        + '- "users": Grace Hopper is editing it.'
+      );
+      expect(message()).toContain('👤 Being edited by: Grace Hopper');
+    });
+
+    it('should end up in the same state when the new state arrives before the rejection', () => {
+      component.handleSave(makeEntity({ id: 'e1', key: 'customers' }));
+      const ordersMoved = { ...orders, location: { x: 70, y: 0 } };
+
+      receive([users, ordersMoved], [link]);
+      collaboration.patchRejected$.next({ nodeIds: ['e1'], linkIds: ['l1'] });
+
+      expect(component.entities.map(entity => [entity.key, entity.location.x])).toEqual([['users', 0], ['orders', 70]]);
+      expect(component.relationships).toEqual([link]);
+      expect(pending()).toBe(0);
+    });
+
+    it('should bring back a table whose deletion was rejected', () => {
+      component.entities = component.entities.filter(entity => entity.id !== 'e1');
+      component.relationships = [];
+
+      collaboration.patchRejected$.next({ nodeIds: ['e1'], linkIds: ['l1'] });
+
+      expect(component.entities.map(entity => entity.key).sort()).toEqual(['orders', 'users']);
+      expect(component.relationships).toEqual([link]);
+    });
+
+    it('should keep the changes that were not rejected', () => {
+      component.entities[0].key = 'customers';
+      component.entities[1].location = { x: 70, y: 0 };
+
+      collaboration.patchRejected$.next({ nodeIds: ['e1'], linkIds: [] });
+
+      expect(component.entities[1].location).toEqual({ x: 70, y: 0 });
+      expect(pending()).toBe(1);
+    });
+
+    it('should drop a rejected link and name the table it starts at', () => {
+      component.relationships.push({ id: 'l2', from: 'users', to: 'orders', text: '1:N', toText: 1 });
+
+      collaboration.patchRejected$.next({ nodeIds: [], linkIds: ['l2'] });
+
+      expect(component.relationships).toEqual([link]);
+      expect(message()).toContain('- "users": Grace Hopper is editing it.');
+      expect(message()).not.toContain('"orders"');
+    });
+
+    it('should say nothing when the same patch is rejected twice', () => {
+      component.entities[0].key = 'customers';
+
+      collaboration.patchRejected$.next({ nodeIds: ['e1'], linkIds: [] });
+      collaboration.patchRejected$.next({ nodeIds: ['e1'], linkIds: [] });
+
+      expect(dialogs.alert).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // ============================================================ modal & sync
 
   describe('entity editor modal', () => {
@@ -1922,8 +2617,10 @@ describe('DiagramComponent', () => {
       const body = JSON.parse(stompClient.published[0].body);
       expect(body.projectId).toBe('project-1');
       expect(body.baseRevision).toBeNull();
-      expect(body.upsertNodes.length).toBe(1);
-      expect(body.removedNodeIds).toEqual([]);
+      expect(body.createdNodes.length).toBe(1);
+      ['updatedNodes', 'removedNodeIds', 'createdLinks', 'updatedLinks', 'removedLinkIds']
+        .forEach(list => expect(body[list]).withContext(list).toEqual([]));
+      expect(body.upsertNodes).toBeUndefined();
     });
 
     it('should send the revision its changes were computed against', () => {

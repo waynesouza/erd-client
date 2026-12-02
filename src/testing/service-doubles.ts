@@ -1,6 +1,6 @@
-import { BehaviorSubject, Observable, of } from 'rxjs';
+import { BehaviorSubject, Observable, of, Subject } from 'rxjs';
 import { AuthService } from '../app/service/auth.service';
-import { CollaborationService, EntityLock } from '../app/service/collaboration.service';
+import { CollaborationService, EntityLock, OwnLockLost, PatchRejection } from '../app/service/collaboration.service';
 import { DdlService } from '../app/service/ddl.service';
 import { DiagramService } from '../app/service/diagram.service';
 import { ProjectService } from '../app/service/project.service';
@@ -72,6 +72,8 @@ export class CollaborationServiceStub {
   readonly lockedEntities$ = this.lockedEntitiesSubject.asObservable();
   readonly activeUsersSubject = new BehaviorSubject<unknown[]>([]);
   readonly activeUsers$ = this.activeUsersSubject.asObservable();
+  readonly ownLockLost$ = new Subject<OwnLockLost>();
+  readonly patchRejected$ = new Subject<PatchRejection>();
 
   isEntityLockedByOtherUser = jasmine.createSpy('isEntityLockedByOtherUser').and.returnValue(false);
   isEntityLockedByCurrentUser = jasmine.createSpy('isEntityLockedByCurrentUser').and.returnValue(false);

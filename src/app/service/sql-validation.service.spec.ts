@@ -190,7 +190,7 @@ describe('SqlValidationService', () => {
 
     it('should reject a nullable primary key', () => {
       const result = service.validateEntity(validEntity({
-        items: [makeAttribute({ name: 'customer_id', pk: true, nullable: true })]
+        items: [makeAttribute({ name: 'customer_id', pk: true, notNull: false })]
       }));
 
       expect(result.errors).toContain('Primary Key "customer_id" cannot be nullable');
@@ -450,7 +450,7 @@ describe('SqlValidationService', () => {
       const result = service.validateEntity(validEntity({
         items: [
           makeAttribute({ name: 'customer_id', pk: true }),
-          makeAttribute({ name: 'seq', autoIncrement: true, unique: true, nullable: true })
+          makeAttribute({ name: 'seq', autoIncrement: true, unique: true, notNull: false })
         ]
       }));
 
@@ -461,7 +461,7 @@ describe('SqlValidationService', () => {
       const result = service.validateEntity(validEntity({
         items: [
           makeAttribute({ name: 'customer_id', pk: true }),
-          makeAttribute({ name: 'email', unique: true, nullable: true })
+          makeAttribute({ name: 'email', unique: true, notNull: false })
         ]
       }));
 
@@ -580,7 +580,7 @@ describe('SqlValidationService', () => {
           key: 'Customer',
           items: [
             makeAttribute({ name: 'customer_id', pk: true }),
-            makeAttribute({ name: 'email', unique: true, nullable: true })
+            makeAttribute({ name: 'email', unique: true, notNull: false })
           ]
         })
       ]);
@@ -596,7 +596,7 @@ describe('SqlValidationService', () => {
           key: '',
           items: [
             makeAttribute({ name: 'customer_id', pk: true }),
-            makeAttribute({ name: 'email', unique: true, nullable: true })
+            makeAttribute({ name: 'email', unique: true, notNull: false })
           ]
         })
       ]);

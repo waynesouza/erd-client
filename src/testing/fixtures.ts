@@ -16,7 +16,7 @@ export function makeAttribute(overrides: Partial<AttributeModel> = {}): Attribut
     fk: false,
     unique: false,
     defaultValue: '',
-    nullable: false,
+    notNull: true,
     autoIncrement: false,
     ...overrides
   };

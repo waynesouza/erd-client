@@ -160,3 +160,29 @@ test('CT-07 the locks of a member who disconnects are released for the others', 
   }).toPass({ intervals: [1000], timeout: 60_000 });
   test.info().annotations.push({ type: 'release-ms', description: String(Date.now() - closedAt) });
 });
+
+test('CT-11 which columns are NOT NULL is kept after the page is reloaded', async ({ browser }) => {
+  const project = await newProject('CT-11', ['table1']);
+  const { page } = await openSession(browser, owner, project);
+  const notNull = page.getByTitle('Not Null');
+  const addColumn = async (name: string) => {
+    await page.getByRole('button', { name: 'New Attribute' }).click();
+    await page.getByPlaceholder('Attribute name').last().fill(name);
+  };
+  await openTableEditor(page, 'table1');
+  await addColumn('email');
+  await notNull.last().check();
+  await addColumn('phone');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#entityName')).toBeHidden();
+  await page.waitForTimeout(3000);
+
+  await reopen(page, project);
+  await openTableEditor(page, 'table1');
+
+  await expect(notNull).toHaveCount(3);
+  // The import brought the key without NOT NULL, which a primary key has anyway.
+  await expect(notNull.nth(0)).toBeChecked();
+  await expect(notNull.nth(1)).toBeChecked();
+  await expect(notNull.nth(2)).not.toBeChecked();
+});

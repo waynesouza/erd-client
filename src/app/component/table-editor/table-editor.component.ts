@@ -36,7 +36,7 @@ export class TableEditorComponent implements OnInit {
       pk: false,
       fk: false,
       unique: false,
-      nullable: true,
+      notNull: false,
       autoIncrement: false,
       defaultValue: ''
     };

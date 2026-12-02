@@ -29,7 +29,7 @@ export class EntityEditFormComponent {
       fk: false,
       unique: false,
       defaultValue: '',
-      nullable: true,
+      notNull: false,
       autoIncrement: false
     };
     
@@ -60,7 +60,7 @@ export class EntityEditFormComponent {
         }
       });
       // PK must be NOT NULL
-      attribute.nullable = false;
+      attribute.notNull = true;
     }
   }
 
@@ -73,7 +73,7 @@ export class EntityEditFormComponent {
         }
       });
       // AUTO_INCREMENT must be NOT NULL
-      attribute.nullable = false;
+      attribute.notNull = true;
       // AUTO_INCREMENT must be INTEGER or BIGINT
       if (attribute.type !== DataType.INTEGER && attribute.type !== DataType.BIGINT) {
         attribute.type = DataType.INTEGER;

@@ -129,7 +129,7 @@ describe('DiagramComponent', () => {
     it('should list every constraint', () => {
       const tooltip = component.buildAttributeTooltip({
         name: 'customer_id', type: 'INTEGER',
-        pk: true, fk: true, unique: true, autoIncrement: true, nullable: false
+        pk: true, fk: true, unique: true, autoIncrement: true, notNull: true
       });
 
       // `unique` is suppressed while `pk` is set.
@@ -141,7 +141,7 @@ describe('DiagramComponent', () => {
     it('should report a unique non-key attribute', () => {
       const tooltip = component.buildAttributeTooltip({
         name: 'email', type: 'VARCHAR',
-        pk: false, fk: false, unique: true, autoIncrement: false, nullable: true
+        pk: false, fk: false, unique: true, autoIncrement: false, notNull: false
       });
 
       expect(tooltip).toBe('email\nType: VARCHAR\nConstraints: Unique');
@@ -150,7 +150,7 @@ describe('DiagramComponent', () => {
     it('should say so when there are no constraints', () => {
       const tooltip = component.buildAttributeTooltip({
         name: 'note', type: 'TEXT',
-        pk: false, fk: false, unique: false, autoIncrement: false, nullable: true
+        pk: false, fk: false, unique: false, autoIncrement: false, notNull: false
       });
 
       expect(tooltip).toBe('note\nType: TEXT\nConstraints: No constraints');
@@ -1776,6 +1776,16 @@ describe('DiagramComponent', () => {
       });
 
       expect(component.entities.map(entity => entity.key)).toEqual(['customers', 'invoices']);
+    });
+
+    it('should show the NOT NULL of the columns as the server stores it', () => {
+      withDiagram();
+      const stored = (notNull: boolean) => makeEntity({ id: 'e1', items: [makeAttribute({ notNull })] });
+
+      component.receiveMessageAndRemakeDiagram({ body: JSON.stringify({ nodeDataArray: [stored(true)], linkDataArray: [] }) });
+      component.receiveMessageAndRemakeDiagram({ body: JSON.stringify({ nodeDataArray: [stored(false)], linkDataArray: [] }) });
+
+      expect(component.entities[0].items[0].notNull).toBeFalse();
     });
 
     it('should throw on a malformed payload', () => {

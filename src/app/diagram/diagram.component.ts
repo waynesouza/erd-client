@@ -377,7 +377,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     if (attribute.fk) constraints.push('Foreign Key');
     if (attribute.unique && !attribute.pk) constraints.push('Unique');
     if (attribute.autoIncrement) constraints.push('Auto Increment');
-    if (!attribute.nullable) constraints.push('Not Null');
+    if (attribute.notNull) constraints.push('Not Null');
 
     const constraintText = constraints.length > 0 ? constraints.join(', ') : 'No constraints';
     return `${attribute.name}\nType: ${attribute.type}\nConstraints: ${constraintText}`;
@@ -646,7 +646,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: true,
       unique: false,
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: false
     };
 
@@ -658,7 +658,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: true,
       unique: false,
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: false
     };
 
@@ -670,7 +670,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: false,
       unique: false,
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: true
     };
 
@@ -720,7 +720,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: true,
       unique: relationshipType === '1:1', // Unique constraint for 1:1 relationships
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: false
     };
 

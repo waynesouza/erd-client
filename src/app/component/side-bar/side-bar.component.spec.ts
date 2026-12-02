@@ -266,21 +266,19 @@ describe('SideBarComponent', () => {
     });
   });
 
-  describe('isLoginOrRegisterRoute', () => {
-    ['/login', '/register'].forEach(url => {
-      it(`should be true on ${url}`, () => {
-        build();
-        routerStub.url = url;
+  describe('isLoginRoute', () => {
+    it('should be true on /login', () => {
+      build();
+      routerStub.url = '/login';
 
-        expect(component.isLoginOrRegisterRoute()).toBeTrue();
-      });
+      expect(component.isLoginRoute()).toBeTrue();
     });
 
     it('should be false on an application route', () => {
       build();
       routerStub.url = '/diagram';
 
-      expect(component.isLoginOrRegisterRoute()).toBeFalse();
+      expect(component.isLoginRoute()).toBeFalse();
     });
   });
 

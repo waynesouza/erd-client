@@ -46,9 +46,8 @@ export class AppComponent {
     });
   }
 
-  isLoginOrRegister(): boolean {
-    const currentRoute = this.router.url;
-    return currentRoute.includes('/login') || currentRoute.includes('/register');
+  isLoginRoute(): boolean {
+    return this.router.url.includes('/login');
   }
 
   onSidebarCollapse(collapsed: boolean): void {

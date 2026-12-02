@@ -42,8 +42,7 @@ export interface DiagramRenderHost {
   onDiagramModified(): void;
   entityClicked(entity: any): void;
   showTableEditorModal(entity: any): void;
-  handleRemove(id: string): void;
-  removeRelationship(id: string): void;
+  removeSelection(nodeIds: string[], linkIds: string[]): void;
 }
 
 /**
@@ -310,19 +309,21 @@ export class DiagramRendererService {
     };
 
     diagram.commandHandler.deleteSelection = (): void => {
-      const selection: go.Set<go.Part> = diagram.selection;
-
-      selection.each((part: go.Part): void => {
+      // Read before anything is removed: each removal replaces the model, which
+      // clears the selection.
+      const nodeIds: string[] = [];
+      const linkIds: string[] = [];
+      diagram.selection.each((part: go.Part): void => {
         if (part instanceof go.Node) {
-          host.handleRemove(part.data.id);
+          nodeIds.push(part.data.id);
         } else if (part instanceof go.Link) {
-          host.removeRelationship(part.data.id);
-        } else {
-          return;
+          linkIds.push(part.data.id);
         }
       });
 
-      go.CommandHandler.prototype.deleteSelection.call(diagram.commandHandler);
+      // The host removes everything itself. GoJS's own deletion would also remove
+      // what the host left because someone else is editing it.
+      host.removeSelection(nodeIds, linkIds);
     };
 
     diagram.addDiagramListener('Modified', () => host.onDiagramModified());

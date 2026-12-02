@@ -9,7 +9,6 @@ import { TableEditorComponent } from './component/table-editor/table-editor.comp
 import { HTTP_INTERCEPTORS, HttpClientModule } from '@angular/common/http';
 import { JwtInterceptor } from './interceptor/jwt.interceptor';
 import { LoginComponent } from './component/login/login.component';
-import { RegisterComponent } from './component/register/register.component';
 import { SideBarComponent } from './component/side-bar/side-bar.component';
 import { BrowserAnimationsModule } from '@angular/platform-browser/animations';
 import { EntityEditFormComponent } from './component/entity-edit-form/entity-edit-form.component';
@@ -22,7 +21,6 @@ import { NgOptimizedImage } from "@angular/common";
     DiagramComponent,
     TableEditorComponent,
     LoginComponent,
-    RegisterComponent,
     SideBarComponent,
     EntityEditFormComponent,
     ProjectModalComponent

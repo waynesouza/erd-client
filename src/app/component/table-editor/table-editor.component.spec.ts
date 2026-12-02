@@ -60,7 +60,7 @@ describe('TableEditorComponent', () => {
 
       expect(component.entity.items).toEqual([{
         name: '', type: DataType.VARCHAR, pk: false, fk: false,
-        unique: false, nullable: true, autoIncrement: false, defaultValue: ''
+        unique: false, notNull: false, autoIncrement: false, defaultValue: ''
       }]);
     });
 

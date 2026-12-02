@@ -65,8 +65,8 @@
                 </td>
                 <td><input [(ngModel)]="item.unique" type="checkbox" title="Unique"></td>
                 <td>
-                  <input [ngModel]="!item.nullable"
-                         (ngModelChange)="item.nullable = !$event"
+                  <input [ngModel]="item.notNull || item.pk || item.autoIncrement"
+                         (ngModelChange)="item.notNull = $event"
                          type="checkbox"
                          title="Not Null"
                          [disabled]="item.pk || item.autoIncrement">

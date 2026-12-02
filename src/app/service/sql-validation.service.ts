@@ -149,7 +149,7 @@ export class SqlValidationService {
 
     // PK cannot be nullable
     primaryKeys.forEach(pk => {
-      if (pk.nullable) {
+      if (!pk.notNull) {
         result.errors.push(`Primary Key "${pk.name}" cannot be nullable`);
       }
     });
@@ -263,13 +263,13 @@ export class SqlValidationService {
         }
 
         // AUTO_INCREMENT cannot be nullable
-        if (attr.nullable) {
+        if (!attr.notNull) {
           result.errors.push(`${attrName} with AUTO_INCREMENT cannot be nullable`);
         }
       }
 
       // UNIQUE + nullable is a likely design mistake
-      if (attr.unique && attr.nullable) {
+      if (attr.unique && !attr.notNull) {
         result.warnings.push(`${attrName} is UNIQUE but nullable - consider making it NOT NULL for better performance`);
       }
     });

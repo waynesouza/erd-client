@@ -1,7 +1,7 @@
 // Measures how long a diagram change takes to reach the other collaborators, at the protocol level:
 // from the moment one client publishes a patch to the moment each other client receives the merged
-// state. The editor's 1.5 s autosave debounce is NOT included; the browser-level measurement in
-// tests/latency.spec.ts covers what a user perceives.
+// state. The editor is NOT included, nor the 1.5 s for which it holds moves; the browser-level
+// measurement in tests/latency.spec.ts covers what a user perceives.
 //
 //   ERD_BASE_URL=http://localhost:4200 SAMPLES=100 RECEIVERS=1,4,9 node latency/measure-propagation.mjs
 //
@@ -110,7 +110,10 @@ async function measure(receiverCount, run) {
     pending.set(key, entry);
     senderClient.publish({
       destination: '/app/patch',
-      body: JSON.stringify({ projectId, upsertNodes: [{ id: tableId, key, items: [], location: { x: '0', y: '0' } }] })
+      body: JSON.stringify({
+        projectId,
+        [i === 0 ? 'createdNodes' : 'updatedNodes']: [{ id: tableId, key, items: [], location: { x: '0', y: '0' } }]
+      })
     });
     const deadline = performance.now() + 5000;
     while (entry.arrivals.length < receiverCount && performance.now() < deadline) await sleep(2);

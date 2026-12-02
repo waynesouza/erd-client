@@ -3,7 +3,10 @@ import * as go from 'gojs';
 import { Client } from '@stomp/stompjs';
 import { DiagramRendererService, DiagramRenderHost, LockVisual } from './diagram-renderer.service';
 import { StompClientFactory } from './stomp-client.factory';
-import { applyDiagramPatch, DiagramState, diffDiagram, isEmptyPatch, snapshotDiagram } from './diagram-patch';
+import {
+  applyDiagramPatch, DiagramState, diffDiagram, isEmptyPatch, isSameStructure, revertElements,
+  snapshotDiagram
+} from './diagram-patch';
 import { DiagramService } from '../service/diagram.service';
 import { DiagramModel } from '../model/diagram.model';
 import { EntityModel, Location } from '../model/entity.model';
@@ -13,17 +16,31 @@ import { AttributeModel } from '../model/attribute.model';
 import { LinkDataModel } from '../model/link-data.model';
 import { DataType } from '../model/enum/datatype.enum';
 import { DdlService, ImportDdlResponse } from '../service/ddl.service';
-import { CollaborationService, EntityLock, CollaborationMessage } from '../service/collaboration.service';
+import {
+  CollaborationService, EntityLock, CollaborationMessage, OwnLockLost, PatchRejection
+} from '../service/collaboration.service';
 import { ProjectService } from '../service/project.service';
 import { Project } from '../model/project.model';
 import { StorageService } from '../service/storage.service';
 import { AuthResponseModel } from '../model/auth-response.model';
 import { environment } from '../../environments/environment';
-import { Subject, Subscription } from 'rxjs';
-import { debounceTime } from 'rxjs/operators';
+import { EMPTY, interval, of, Subject, Subscription, timer } from 'rxjs';
+import { catchError, debounce, exhaustMap } from 'rxjs/operators';
 
 // An alert does not scroll, so a long list of import warnings is cut short.
 const MAX_LISTED_IMPORT_WARNINGS = 10;
+
+// Dragging changes the diagram all the time, so moves wait until it stops. Discrete actions do not.
+const SAVE_DEBOUNCE_MS = 1500;
+
+// Well below the 5 minutes after which the server drops a lock that nobody renewed.
+const LOCK_RENEW_MS = 120000;
+
+/** A table someone else is editing, and why that prevents an action. */
+interface LockConflict {
+  table: EntityModel;
+  reason: string;
+}
 
 @Component({
   selector: 'app-diagram',
@@ -68,11 +85,18 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
   private stompSubscriptions: any[] = [];
   private changeSubject = new Subject<void>();
   private autoSaveSubscription!: Subscription;
+  private immediateSaveRequested = false;
   // Subscriptions to root-provided services: they outlive this component unless
   // torn down here, and a leaked one keeps a destroyed instance rebuilding the
   // diagram over the live instance's div.
   private serviceSubscriptions = new Subscription();
   private isUpdatingFromServer = false;
+
+  // The table as it was when its editor opened. The editor changes a copy of it
+  // (selectedEntity), so nothing reaches the diagram before it is saved.
+  private openedEntity: any = {};
+  private lockRenewal = Subscription.EMPTY;
+  private saveClaim = Subscription.EMPTY;
 
   constructor(
     private diagramService: DiagramService,
@@ -130,8 +154,16 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       }, 100);
     }));
 
+    this.serviceSubscriptions.add(
+      this.collaborationService.ownLockLost$.subscribe((lost: OwnLockLost) => this.handleOwnLockLost(lost))
+    );
+
+    this.serviceSubscriptions.add(
+      this.collaborationService.patchRejected$.subscribe((rejection: PatchRejection) => this.revertRejected(rejection))
+    );
+
     this.autoSaveSubscription = this.changeSubject.pipe(
-      debounceTime(1500)
+      debounce(() => timer(this.immediateSaveRequested ? 0 : SAVE_DEBOUNCE_MS))
     ).subscribe(() => this.sendToServer());
   }
 
@@ -315,6 +347,8 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
 
   ngOnDestroy(): void {
     this.serviceSubscriptions.unsubscribe();
+    this.lockRenewal.unsubscribe();
+    this.saveClaim.unsubscribe();
     this.autoSaveSubscription?.unsubscribe();
     this.changeSubject.complete();
     this.stompSubscriptions.forEach(sub => sub.unsubscribe());
@@ -377,7 +411,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     if (attribute.fk) constraints.push('Foreign Key');
     if (attribute.unique && !attribute.pk) constraints.push('Unique');
     if (attribute.autoIncrement) constraints.push('Auto Increment');
-    if (!attribute.nullable) constraints.push('Not Null');
+    if (attribute.notNull) constraints.push('Not Null');
 
     const constraintText = constraints.length > 0 ? constraints.join(', ') : 'No constraints';
     return `${attribute.name}\nType: ${attribute.type}\nConstraints: ${constraintText}`;
@@ -442,6 +476,14 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     }
   }
 
+  // For discrete actions: what they change is sent without the delay moves have.
+  // The flag holds until the changes are sent, so the GoJS events that follow the
+  // action do not bring the delay back.
+  private requestImmediateSave(): void {
+    this.immediateSaveRequested = true;
+    this.changeSubject.next();
+  }
+
   toggleDarkMode(): void {
     this.darkMode = !this.darkMode;
   }
@@ -468,6 +510,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       nodeDataArray: this.entities,
       linkDataArray: this.relationships
     });
+    this.requestImmediateSave();
   }
 
   // Entity editor
@@ -481,15 +524,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     // Check if the entity is not being edited by another user
     const conflict = this.collaborationService.checkEditConflict(entity.id);
     if (!conflict.canEdit) {
-      const lockInfo = this.lockedEntities.find(lock => lock.entityId === entity.id);
-      let detailedMessage = conflict.message;
-
-      if (lockInfo) {
-        const lockTime = new Date(lockInfo.lockedAt).toLocaleString();
-        detailedMessage += `\n\n📊 Entity: ${entity.key}\n👤 Being edited by: ${lockInfo.userName}\n⏰ Locked since: ${lockTime}\n\n💡 You can see the lock indicator (🔒) on the entity. Try again later when it's unlocked.`;
-      }
-
-      alert(detailedMessage);
+      alert(conflict.message + this.describeLocks([entity]));
       return;
     }
 
@@ -497,8 +532,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     this.collaborationService.lockEntity(entity.id, this.projectId).subscribe({
       next: (lock: EntityLock) => {
         console.log('Entity locked successfully:', lock);
-        this.selectedEntity = entity;
-        this.openEntityEditorModal();
+        this.openEditorOf(entity);
       },
       error: (error: any) => {
         console.error('Error locking entity:', error);
@@ -507,14 +541,32 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     });
   }
 
+  // The lock may have been lost while the editor was open, so it is claimed again
+  // and the table is only saved by whoever holds it.
   handleSave(entity: any): void {
     this.showTableEditor = false;
+    this.saveClaim.unsubscribe();
+    this.saveClaim = this.collaborationService.lockEntity(entity.id, this.projectId).subscribe({
+      next: () => this.saveEntity(entity),
+      error: (error: any) => {
+        console.error('Error claiming the lock before saving:', error);
+        this.explainRefusedSave(this.openedEntity);
+      }
+    });
+  }
+
+  private saveEntity(entity: EntityModel): void {
     const index: number = this.entities.findIndex((e: EntityModel) : boolean => e.id === entity.id);
+    if (index === -1) {
+      this.closeEditorOfDeletedTable(this.openedEntity);
+      return;
+    }
 
     const oldKey: string = this.entities[index].key;
     const newKey = entity.key;
 
-    this.entities[index] = entity;
+    // The table may have been moved while it was being edited.
+    this.entities[index] = { ...entity, location: this.entities[index].location };
 
     this.relationships.forEach((relationship): void => {
       if (relationship.from === oldKey) {
@@ -529,14 +581,51 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       nodeDataArray: this.entities,
       linkDataArray: this.relationships
     });
+    this.requestImmediateSave();
+    this.closeEntityEditorModal();
+  }
 
+  // The editor stays open, so the changes can be copied.
+  private explainRefusedSave(table: EntityModel): void {
+    // The message that announced the new lock may have been missed, as when the lock was lost in a
+    // disconnection, so the locks are read again to tell who holds it.
+    this.collaborationService.getProjectLocks(this.projectId).pipe(catchError(() => of([]))).subscribe(() => {
+      const reason = this.collaborationService.isEntityLockedByOtherUser(table.id)
+        ? `${this.getLockHolder(table.id)} is editing the table "${table.key}" now.`
+        : `the lock of the table "${table.key}" could not be obtained. Please try again.`;
+      alert(`Your changes were not saved: ${reason} They are still in the editor.${this.describeLocks([table])}`);
+    });
   }
 
   handleRemove(id: string): void {
+    this.removeSelection([id], []);
+  }
+
+  /** Deletes what no other user is editing and tells what was left out, and why. */
+  removeSelection(nodeIds: string[], linkIds: string[]): void {
+    if (!this.canEdit) {
+      this.showPermissionDeniedMessage();
+      return;
+    }
+
+    this.reportLockConflicts([
+      ...nodeIds.flatMap(id => this.removeTable(id)),
+      ...linkIds.flatMap(id => this.removeLink(id))
+    ]);
+  }
+
+  // Removes the table unless that would change a table someone else is editing;
+  // the conflicts it returns are then the reasons.
+  private removeTable(id: string): LockConflict[] {
     this.showTableEditor = false;
     const removedEntity: EntityModel | undefined = this.entities.find((e: EntityModel) : boolean => e.id === id);
 
     if (removedEntity) {
+      const conflicts = this.findTableRemovalConflicts(removedEntity);
+      if (conflicts.length > 0) {
+        return conflicts;
+      }
+
       this.entities.forEach((entity: EntityModel) : void => {
         const fkIndex: number = entity.items.findIndex((item: AttributeModel) : boolean => item.name === `${removedEntity.key}_id`);
         if (fkIndex !== -1) {
@@ -554,6 +643,43 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       nodeDataArray: this.entities,
       linkDataArray: this.relationships
     });
+    this.requestImmediateSave();
+    return [];
+  }
+
+  private findTableRemovalConflicts(removed: EntityModel): LockConflict[] {
+    const column = `${removed.key}_id`;
+    return this.entities
+      .filter(entity => entity.id === removed.id || entity.items.some(item => item.name === column))
+      .filter(entity => this.collaborationService.isEntityLockedByOtherUser(entity.id))
+      .map(entity => ({
+        table: entity,
+        reason: entity.id === removed.id
+          ? `The table "${removed.key}" was not deleted: ${this.getLockHolder(entity.id)} is editing it.`
+          : `The table "${removed.key}" was not deleted: the foreign key column "${column}" would be removed from `
+            + `"${entity.key}", which ${this.getLockHolder(entity.id)} is editing.`
+      }));
+  }
+
+  private reportLockConflicts(conflicts: LockConflict[]): void {
+    if (conflicts.length > 0) {
+      const tables = [...new Set(conflicts.map(conflict => conflict.table))];
+      alert(conflicts.map(conflict => conflict.reason).join('\n') + this.describeLocks(tables));
+    }
+  }
+
+  private getLockHolder(entityId: string): string {
+    return this.lockedEntities.find(lock => lock.entityId === entityId)?.userName ?? 'another collaborator';
+  }
+
+  // Who holds the locks of the given tables and since when.
+  private describeLocks(tables: EntityModel[]): string {
+    const details = tables.flatMap(table => this.lockedEntities
+      .filter(lock => lock.entityId === table.id)
+      .map(lock => `\n\n📊 Entity: ${table.key}\n👤 Being edited by: ${lock.userName}\n⏰ Locked since: ${new Date(lock.lockedAt).toLocaleString()}`));
+    return details.length === 0
+      ? ''
+      : `${details.join('')}\n\n💡 You can see the lock indicator (🔒) on the entity. Try again later when it's unlocked.`;
   }
 
   handleClose(): void {
@@ -646,7 +772,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: true,
       unique: false,
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: false
     };
 
@@ -658,7 +784,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: true,
       unique: false,
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: false
     };
 
@@ -670,7 +796,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: false,
       unique: false,
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: true
     };
 
@@ -709,9 +835,19 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     this.createRelationship(firstLinkData);
     this.createRelationship(secondLinkData);
     this.remakeDiagram();
+    this.requestImmediateSave();
   }
 
   private createOneToOneOrOneToManyRelationship(sourceEntity: any, targetEntity: any, relationshipType: '1:1' | '1:N'): void {
+    if (this.collaborationService.isEntityLockedByOtherUser(sourceEntity.id)) {
+      this.reportLockConflicts([{
+        table: sourceEntity,
+        reason: `The relationship was not created: the foreign key column "${targetEntity.key}_id" would be added to `
+          + `"${sourceEntity.key}", which ${this.getLockHolder(sourceEntity.id)} is editing.`
+      }]);
+      return;
+    }
+
     const foreignKeyAttribute: AttributeModel = {
       name: `${targetEntity.key}_id`,
       // @ts-ignore
@@ -720,7 +856,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       fk: true,
       unique: relationshipType === '1:1', // Unique constraint for 1:1 relationships
       defaultValue: '',
-      nullable: false,
+      notNull: true,
       autoIncrement: false
     };
 
@@ -745,8 +881,16 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
 
   createRelationship(linkData: any): void {
     this.relationships.push(linkData);
+    this.keepCurrentLocations();
     this.remakeDiagram();
     this.selectedEntities = [];
+    this.requestImmediateSave();
+  }
+
+  // Tables may have been moved, added or removed since the last server state, and
+  // remakeDiagram matches positions to tables by their order.
+  private keepCurrentLocations(): void {
+    this.locations = this.entities.map(entity => entity.location);
   }
 
   /**
@@ -754,16 +898,29 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
    * @param id - ID of the relationship to be removed
    */
   removeRelationship(id: string): void {
+    this.removeSelection([], [id]);
+  }
+
+  // Removes the relationship unless that would change a table someone else is
+  // editing; the conflicts it returns are then the reasons.
+  private removeLink(id: string): LockConflict[] {
     console.log(`Removing relationship: ${id}`);
 
     const relationshipIndex: number = this.relationships.findIndex(r => r.id === id);
     if (relationshipIndex === -1) {
       console.warn(`Relationship with ID ${id} not found`);
-      return;
+      return [];
     }
 
     const relationshipToRemove = this.relationships[relationshipIndex];
     console.log(`Relationship found:`, relationshipToRemove);
+
+    // The removal works on a copy of the diagram, which is only kept when no table
+    // it changes is being edited by someone else.
+    const { entities, relationships } = this;
+    const copy = snapshotDiagram(entities, relationships);
+    this.entities = copy.entities;
+    this.relationships = copy.relationships;
 
     // Remove the relationship from the list
     this.relationships.splice(relationshipIndex, 1);
@@ -774,13 +931,42 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     // Clean up orphaned intermediary entities (for N:N relationships)
     this.cleanupOrphanedIntermediaryEntities();
 
+    const conflicts = this.findLinkRemovalConflicts(relationshipToRemove, entities, relationships);
+    if (conflicts.length > 0) {
+      this.entities = entities;
+      this.relationships = relationships;
+      return conflicts;
+    }
+
     // Verify cleanup was successful
     this.verifyRelationshipRemoval(relationshipToRemove);
 
     // Update the diagram
+    this.keepCurrentLocations();
     this.remakeDiagram();
+    this.requestImmediateSave();
 
     console.log(`✅ Relationship ${id} removed successfully`);
+    return [];
+  }
+
+  // The tables the removal changed or removed, among the ones someone else is editing.
+  private findLinkRemovalConflicts(
+    removed: LinkDataModel, entities: EntityModel[], relationships: LinkDataModel[]
+  ): LockConflict[] {
+    const changes = diffDiagram(
+      snapshotDiagram(entities, relationships), snapshotDiagram(this.entities, this.relationships)
+    );
+    const changedIds = [...changes.updatedNodes.map(entity => entity.id), ...changes.removedNodeIds];
+    return entities
+      .filter(entity => changedIds.includes(entity.id))
+      .filter(entity => this.collaborationService.isEntityLockedByOtherUser(entity.id))
+      .map(entity => ({
+        table: entity,
+        reason: `The relationship between "${removed.from}" and "${removed.to}" was not removed: that would `
+          + `${changes.removedNodeIds.includes(entity.id) ? 'remove the table' : 'remove a foreign key column from'} `
+          + `"${entity.key}", which ${this.getLockHolder(entity.id)} is editing.`
+      }));
   }
 
   /**
@@ -1224,7 +1410,6 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
   }
 
   receiveMessageAndRemakeDiagram(message: any): void {
-    this.isUpdatingFromServer = true;
     const data = JSON.parse(message.body);
     // Changes not yet acknowledged by the server would be lost by adopting its
     // state as is; they are replayed on top of it instead.
@@ -1243,30 +1428,160 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     const links = data.linkDataArray || [];
     this.baseState = snapshotDiagram(data.nodeDataArray, links);
     const serverState = snapshotDiagram(data.nodeDataArray, links);
-    const merged = replaced ? serverState : applyDiagramPatch(serverState, pending);
-    this.locations = merged.entities.map((entity: EntityModel) => ({ x: entity.location.x, y: entity.location.y }));
-    this.entities = merged.entities;
-    this.relationships = merged.relationships;
-    this.remakeDiagram();
-    this.isUpdatingFromServer = false;
+    this.adoptState(replaced ? serverState : applyDiagramPatch(serverState, pending));
     if (discardsWork) {
       alert('The diagram was replaced by an imported script. Your unsaved changes were discarded.');
     }
+    this.updateOpenEditor();
+  }
+
+  // Shows a state that comes from the server, so it is not sent back as a change.
+  private adoptState(state: DiagramState): void {
+    this.isUpdatingFromServer = true;
+    this.locations = state.entities.map((entity: EntityModel) => ({ x: entity.location.x, y: entity.location.y }));
+    this.entities = state.entities;
+    this.relationships = state.relationships;
+    this.remakeDiagram();
+    this.isUpdatingFromServer = false;
   }
 
   // The table being edited may no longer exist, and the server has released its
   // lock, so the editors are closed without saving.
   private leaveReplacedDiagram(): void {
-    this.isEntityEditorModalOpen = false;
-    this.selectedEntity = {};
+    this.endEditing();
     this.showTableEditor = false;
     this.cancelRelationshipSelection();
+  }
+
+  // The server left these elements as they were because someone else is editing
+  // their tables, so this client takes them back too.
+  private revertRejected({ nodeIds, linkIds }: PatchRejection): void {
+    const local = snapshotDiagram(this.entities, this.relationships);
+    const base = snapshotDiagram(this.baseState.entities, this.baseState.relationships);
+    const reverted = revertElements(local, base, nodeIds, linkIds);
+    // A patch may be sent twice before the server answers, and is then rejected twice.
+    if (isEmptyPatch(diffDiagram(local, reverted))) {
+      return;
+    }
+
+    const lockedByOther = (table: EntityModel): boolean => this.collaborationService.isEntityLockedByOtherUser(table.id);
+    // A link is locked by the table it starts at, which holds the foreign key column.
+    const linkTables = [...base.relationships, ...local.relationships]
+      .filter(link => linkIds.includes(link.id))
+      .map(link => link.from);
+    const tables = base.entities.filter(table => nodeIds.includes(table.id)
+      || (linkTables.includes(table.key) && lockedByOther(table)));
+
+    this.adoptState(reverted);
+    this.updateOpenEditor();
+    alert([
+      'Some of your changes were undone because other collaborators are editing these tables:',
+      ...tables.map(table => `- "${table.key}": ${this.getLockHolder(table.id)} is editing it.`)
+    ].join('\n') + this.describeLocks(tables));
   }
 
   // Entity editor modal
   openEntityEditorModal(): void {
     this.isEntityEditorModalOpen = true;
     console.log(this.isEntityEditorModalOpen);
+    this.startLockRenewal();
+  }
+
+  private openEditorOf(entity: EntityModel): void {
+    // The diagram may have been updated while the lock was being taken.
+    const current = this.entities.find((e: EntityModel) : boolean => e.id === entity.id);
+    this.editCopyOf(current ?? entity);
+    if (!current) {
+      this.closeEditorOfDeletedTable(entity);
+      return;
+    }
+    this.openEntityEditorModal();
+  }
+
+  private editCopyOf(entity: EntityModel): void {
+    const copy = (): EntityModel => snapshotDiagram([entity], []).entities[0];
+    this.openedEntity = copy();
+    this.selectedEntity = copy();
+  }
+
+  // Brings the open editor up to date with the diagram, which may have changed
+  // since the editor took its copy of the table.
+  private updateOpenEditor(): void {
+    if (!this.isEntityEditorModalOpen) {
+      return;
+    }
+
+    const current = this.entities.find((e: EntityModel) : boolean => e.id === this.selectedEntity.id);
+    if (!current) {
+      this.closeEditorOfDeletedTable(this.openedEntity);
+      return;
+    }
+
+    if (isSameStructure(current, this.openedEntity)) {
+      return;
+    }
+
+    if (JSON.stringify(this.selectedEntity) === JSON.stringify(this.openedEntity)) {
+      this.editCopyOf(current);
+      return;
+    }
+
+    // From here on only newer changes are worth another warning.
+    const edited = this.selectedEntity;
+    this.editCopyOf(current);
+    this.selectedEntity = edited;
+    alert(`The table "${current.key}" was changed by another collaborator while you were editing it. `
+      + 'Your changes are still in the editor; saving them replaces the other ones.');
+  }
+
+  private closeEditorOfDeletedTable(entity: EntityModel): void {
+    this.closeEntityEditorModal();
+    this.leaveReplacedDiagram();
+    alert(`The table "${entity.key}" was deleted by another collaborator, so it can no longer be edited.`);
+  }
+
+  // Keeps the lock from expiring while the editor is open.
+  private startLockRenewal(): void {
+    this.lockRenewal.unsubscribe();
+    this.lockRenewal = interval(LOCK_RENEW_MS).pipe(
+      exhaustMap(() => this.collaborationService.lockEntity(this.selectedEntity.id, this.projectId).pipe(
+        catchError((error: any) => {
+          this.handleRenewalFailure(error);
+          return EMPTY;
+        })
+      ))
+    ).subscribe();
+  }
+
+  private handleRenewalFailure(error: any): void {
+    console.error('Error renewing the lock:', error);
+    // The server answers 400 when someone else holds the lock. Any other failure says nothing about
+    // it, and the next renewal may succeed.
+    if (error.status === 400) {
+      this.lockRenewal.unsubscribe();
+      this.warnLockLost();
+    }
+  }
+
+  private handleOwnLockLost({ entityId, reason }: OwnLockLost): void {
+    // After an import the new revision already closes the editor.
+    if (reason !== 'IMPORT' && this.isEntityEditorModalOpen && this.selectedEntity.id === entityId) {
+      this.warnLockLost();
+    }
+  }
+
+  private warnLockLost(): void {
+    alert(`You no longer hold the lock of the table "${this.openedEntity.key}", so other collaborators may edit it. `
+      + 'Your changes are still in the editor, and the lock will be requested again when you save them.'
+      + this.describeLocks([this.openedEntity]));
+  }
+
+  private endEditing(): void {
+    this.lockRenewal.unsubscribe();
+    this.saveClaim.unsubscribe();
+    this.isEntityEditorModalOpen = false;
+    this.selectedEntity = {};
+    this.openedEntity = {};
   }
 
   closeEntityEditorModal(): void {
@@ -1282,13 +1597,13 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
       });
     }
 
-    this.isEntityEditorModalOpen = false;
-    this.selectedEntity = {};
+    this.endEditing();
   }
 
   // Sends only what changed since the last server state, so edits other
   // collaborators made meanwhile to other tables are not overwritten.
   sendToServer(): void {
+    this.immediateSaveRequested = false;
     const patch = diffDiagram(this.baseState, snapshotDiagram(this.entities, this.relationships));
     if (isEmptyPatch(patch)) {
       return;
@@ -1474,8 +1789,7 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
     this.collaborationService.lockEntity(entity.id, this.projectId).subscribe({
       next: (lock: EntityLock) => {
         console.log('Entity locked successfully on retry:', lock);
-        this.selectedEntity = entity;
-        this.openEntityEditorModal();
+        this.openEditorOf(entity);
       },
       error: (error: any) => {
         console.error('Error locking entity on retry:', error);

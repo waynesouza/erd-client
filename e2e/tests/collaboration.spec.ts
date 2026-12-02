@@ -5,7 +5,9 @@ import {
   closeTableEditor,
   createMember,
   createProject,
+  deleteTable,
   doubleClickTable,
+  dragTable,
   expectTables,
   Member,
   openSession,
@@ -14,6 +16,7 @@ import {
   reopen,
   seedTables,
   tableKeys,
+  tableLocation,
   timeWhenTableAppears
 } from './support/erd';
 
@@ -103,6 +106,13 @@ test('CT-04 a viewer cannot change the diagram', async ({ browser }) => {
 
   await expect.poll(() => viewerSession.dialogs.join(' | ')).toContain('view-only access');
   await expect(viewerSession.page.locator('#entityName')).toBeHidden();
+  // So is deleting it. The pause keeps GoJS from counting the click as part of the double click.
+  const refusals = viewerSession.dialogs.length;
+  await viewerSession.page.waitForTimeout(1000);
+  await deleteTable(viewerSession.page, 'table1');
+
+  await expect.poll(() => viewerSession.dialogs.slice(refusals).join(' | ')).toContain('view-only access');
+  expect(await tableKeys(viewerSession.page)).toEqual(['table1']);
   await ownerSession.page.waitForTimeout(3000);
   expect(await tableKeys(ownerSession.page)).toEqual(['table1']);
 });
@@ -114,7 +124,7 @@ test('CT-05 simultaneous edits to different tables are both kept', async ({ brow
 
   await openTableEditor(ownerSession.page, 'table1');
   await openTableEditor(editorSession.page, 'table2');
-  // Both saves land within the same 1.5 s autosave window.
+  // Each save goes out at once, before the other one is received.
   await Promise.all([
     renameOpenTable(ownerSession.page, 'orders'),
     renameOpenTable(editorSession.page, 'customers')
@@ -159,4 +169,87 @@ test('CT-07 the locks of a member who disconnects are released for the others', 
     await expect(ownerSession.page.locator('#entityName')).toBeVisible({ timeout: 1000 });
   }).toPass({ intervals: [1000], timeout: 60_000 });
   test.info().annotations.push({ type: 'release-ms', description: String(Date.now() - closedAt) });
+});
+
+test('CT-08 a table being edited cannot be deleted by the other members', async ({ browser }) => {
+  const project = await newProject('CT-08', ['table1', 'table2']);
+  const ownerSession = await openSession(browser, owner, project);
+  const editorSession = await openSession(browser, editor, project);
+  await openTableEditor(editorSession.page, 'table1');
+  await ownerSession.page.waitForTimeout(1000);
+
+  await deleteTable(ownerSession.page, 'table1');
+
+  await expect.poll(() => ownerSession.dialogs.join(' | ')).toContain('"table1" was not deleted');
+  // Two clicks in a row would count as a double click, since both tables are brought to the same place.
+  await ownerSession.page.waitForTimeout(1000);
+  // A table nobody is editing can still be deleted, which also shows that Delete reaches the canvas.
+  await deleteTable(ownerSession.page, 'table2');
+  await expectTables(ownerSession.page, ['table1']);
+  await expectTables(editorSession.page, ['table1']);
+
+  // The editor was not interrupted and can save.
+  await renameOpenTable(editorSession.page, 'customers');
+  await expectTables(ownerSession.page, ['customers']);
+  expect(editorSession.dialogs).toEqual([]);
+});
+
+test('CT-09 a table deleted by one member while another moves it stays deleted for everyone', async ({ browser }) => {
+  const project = await newProject('CT-09', ['table1', 'table2']);
+  const ownerSession = await openSession(browser, owner, project);
+  const editorSession = await openSession(browser, editor, project);
+  const before = await tableLocation(ownerSession.page, 'table1');
+
+  // The move is held for 1.5 s, so the deletion reaches the server first.
+  await dragTable(ownerSession.page, 'table1', 120, 80);
+  expect(await tableLocation(ownerSession.page, 'table1')).not.toEqual(before);
+  await deleteTable(editorSession.page, 'table1');
+
+  await expectTables(editorSession.page, ['table2']);
+  await expectTables(ownerSession.page, ['table2']);
+  // Long enough for the move to be sent, if it still were.
+  await ownerSession.page.waitForTimeout(3000);
+  expect(await tableKeys(ownerSession.page)).toEqual(['table2']);
+  expect(await tableKeys(editorSession.page)).toEqual(['table2']);
+  await reopen(ownerSession.page, project);
+  await expectTables(ownerSession.page, ['table2']);
+});
+
+test('CT-10 a table added by one member reaches the others without the delay that moves have', async ({ browser }) => {
+  const project = await newProject('CT-10');
+  const ownerSession = await openSession(browser, owner, project);
+  const editorSession = await openSession(browser, editor, project);
+
+  const editorSees = timeWhenTableAppears(editorSession.page, 'table1');
+  const clickedAt = await addTable(ownerSession.page);
+
+  const latency = (await editorSees) - clickedAt;
+  test.info().annotations.push({ type: 'latency-ms editor', description: String(latency) });
+  expect(latency).toBeLessThan(1000);
+});
+
+test('CT-11 which columns are NOT NULL is kept after the page is reloaded', async ({ browser }) => {
+  const project = await newProject('CT-11', ['table1']);
+  const { page } = await openSession(browser, owner, project);
+  const notNull = page.getByTitle('Not Null');
+  const addColumn = async (name: string) => {
+    await page.getByRole('button', { name: 'New Attribute' }).click();
+    await page.getByPlaceholder('Attribute name').last().fill(name);
+  };
+  await openTableEditor(page, 'table1');
+  await addColumn('email');
+  await notNull.last().check();
+  await addColumn('phone');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#entityName')).toBeHidden();
+  await page.waitForTimeout(3000);
+
+  await reopen(page, project);
+  await openTableEditor(page, 'table1');
+
+  await expect(notNull).toHaveCount(3);
+  // The import brought the key without NOT NULL, which a primary key has anyway.
+  await expect(notNull.nth(0)).toBeChecked();
+  await expect(notNull.nth(1)).toBeChecked();
+  await expect(notNull.nth(2)).not.toBeChecked();
 });

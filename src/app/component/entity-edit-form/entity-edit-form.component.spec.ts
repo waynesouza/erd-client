@@ -45,7 +45,7 @@ describe('EntityEditFormComponent', () => {
 
       expect(component.entity.items).toEqual([{
         name: '', type: DataType.VARCHAR, pk: false, fk: false,
-        unique: false, defaultValue: '', nullable: true, autoIncrement: false
+        unique: false, defaultValue: '', notNull: false, autoIncrement: false
       }]);
     });
   });
@@ -74,7 +74,7 @@ describe('EntityEditFormComponent', () => {
   });
 
   describe('updateEntity', () => {
-    it('should emit the entity and close', () => {
+    it('should emit the entity and leave closing to whoever saves it', () => {
       const updated = jasmine.createSpy('updated');
       const closed = jasmine.createSpy('closed');
       component.entityUpdated.subscribe(updated);
@@ -84,7 +84,7 @@ describe('EntityEditFormComponent', () => {
       component.updateEntity();
 
       expect(updated).toHaveBeenCalledOnceWith(component.entity);
-      expect(closed).toHaveBeenCalled();
+      expect(closed).not.toHaveBeenCalled();
     });
   });
 
@@ -99,39 +99,64 @@ describe('EntityEditFormComponent', () => {
     });
   });
 
+  describe('the NOT NULL checkbox', () => {
+    const checkbox = async (notNull: boolean, pk: boolean): Promise<HTMLInputElement> => {
+      component.entity = makeEntity({ items: [makeAttribute({ notNull, pk })] });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return fixture.nativeElement.querySelector('input[title="Not Null"]');
+    };
+
+    it('should change the attribute', async () => {
+      const input = await checkbox(false, false);
+      expect(input.checked).toBeFalse();
+
+      input.click();
+
+      expect(component.entity.items[0].notNull).toBeTrue();
+    });
+
+    it('should be checked for a primary key, which an import may bring without it', async () => {
+      const input = await checkbox(false, true);
+
+      expect(input.checked).toBeTrue();
+      expect(component.entity.items[0].notNull).toBeFalse();
+    });
+  });
+
   describe('onPrimaryKeyChange', () => {
     it('should make the new key the only one, and not nullable', () => {
       const first = makeAttribute({ name: 'a', pk: true });
-      const second = makeAttribute({ name: 'b', pk: true, nullable: true });
+      const second = makeAttribute({ name: 'b', pk: true, notNull: false });
       component.entity = makeEntity({ items: [first, second] });
 
       component.onPrimaryKeyChange(second);
 
       expect(first.pk).toBeFalse();
       expect(second.pk).toBeTrue();
-      expect(second.nullable).toBeFalse();
+      expect(second.notNull).toBeTrue();
     });
 
     it('should do nothing when the attribute is not a key', () => {
       const first = makeAttribute({ name: 'a', pk: true });
-      const second = makeAttribute({ name: 'b', pk: false, nullable: true });
+      const second = makeAttribute({ name: 'b', pk: false, notNull: false });
       component.entity = makeEntity({ items: [first, second] });
 
       component.onPrimaryKeyChange(second);
 
       expect(first.pk).toBeTrue();
-      expect(second.nullable).toBeTrue();
+      expect(second.notNull).toBeFalse();
     });
   });
 
   describe('onAutoIncrementChange', () => {
     it('should do nothing when auto-increment is switched off', () => {
-      const attribute = makeAttribute({ name: 'a', autoIncrement: false, nullable: true, type: DataType.TEXT });
+      const attribute = makeAttribute({ name: 'a', autoIncrement: false, notNull: false, type: DataType.TEXT });
       component.entity = makeEntity({ items: [attribute] });
 
       component.onAutoIncrementChange(attribute);
 
-      expect(attribute.nullable).toBeTrue();
+      expect(attribute.notNull).toBeFalse();
       expect(attribute.type).toBe(DataType.TEXT);
     });
 
@@ -147,12 +172,12 @@ describe('EntityEditFormComponent', () => {
     });
 
     it('should force the attribute to be NOT NULL', () => {
-      const attribute = makeAttribute({ name: 'a', autoIncrement: true, unique: true, nullable: true });
+      const attribute = makeAttribute({ name: 'a', autoIncrement: true, unique: true, notNull: false });
       component.entity = makeEntity({ items: [attribute] });
 
       component.onAutoIncrementChange(attribute);
 
-      expect(attribute.nullable).toBeFalse();
+      expect(attribute.notNull).toBeTrue();
     });
 
     it('should coerce a non-integer type to INTEGER', () => {

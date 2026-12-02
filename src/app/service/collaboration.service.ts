@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { BehaviorSubject, Observable } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, tap } from 'rxjs';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { StorageService } from './storage.service';
 import { AuthResponseModel } from '../model/auth-response.model';
@@ -18,11 +18,25 @@ export interface EntityLock {
 }
 
 export interface CollaborationMessage {
-  type: 'ENTITY_LOCKED' | 'ENTITY_UNLOCKED' | 'USER_JOINED' | 'USER_LEFT' | 'ENTITY_UPDATED';
+  type: 'ENTITY_LOCKED' | 'ENTITY_UNLOCKED' | 'USER_JOINED' | 'USER_LEFT' | 'ENTITY_UPDATED' | 'PATCH_REJECTED';
   payload: any;
   projectId: string;
   userId: string;
   userEmail: string;
+}
+
+export type LockReleaseReason = 'USER' | 'DISCONNECTED' | 'IMPORT' | 'EXPIRED';
+
+/** A lock of the current user that the server released on its own. */
+export interface OwnLockLost {
+  entityId: string;
+  reason: LockReleaseReason;
+}
+
+/** The elements the server left unchanged because another user holds the lock of their table. */
+export interface PatchRejection {
+  nodeIds: string[];
+  linkIds: string[];
 }
 
 @Injectable({
@@ -31,10 +45,14 @@ export interface CollaborationMessage {
 export class CollaborationService {
   private lockedEntitiesSubject = new BehaviorSubject<EntityLock[]>([]);
   private activeUsersSubject = new BehaviorSubject<AuthResponseModel[]>([]);
+  private ownLockLostSubject = new Subject<OwnLockLost>();
+  private patchRejectedSubject = new Subject<PatchRejection>();
   private currentUser: AuthResponseModel | null = null;
 
   public lockedEntities$ = this.lockedEntitiesSubject.asObservable();
   public activeUsers$ = this.activeUsersSubject.asObservable();
+  public ownLockLost$ = this.ownLockLostSubject.asObservable();
+  public patchRejected$ = this.patchRejectedSubject.asObservable();
 
   constructor(
     private http: HttpClient,
@@ -86,9 +104,14 @@ export class CollaborationService {
     return this.http.post<void>(`${BASE_URL}/unlock-entity`, unlockRequest, httpOptions);
   }
 
-  // Get all locks of a project
+  // Get all locks of a project. The ones other users took before this client was listening are
+  // recorded, or the lock checks would not know about them.
   getProjectLocks(projectId: string): Observable<EntityLock[]> {
-    return this.http.get<EntityLock[]>(`${BASE_URL}/project-locks/${projectId}`, httpOptions);
+    return this.http.get<EntityLock[]>(`${BASE_URL}/project-locks/${projectId}`, httpOptions).pipe(
+      tap((locks: EntityLock[]) => this.lockedEntitiesSubject.next(
+        locks.filter((l: EntityLock) => l.userEmail !== this.currentUser?.email)
+      ))
+    );
   }
 
   // Clear orphaned locks for the current user
@@ -145,9 +168,17 @@ export class CollaborationService {
         const entityId = message.payload.entityId;
         const userEmail = message.payload.userEmail;
 
-        // Do not process if the user himself performed the unlock
         if (userEmail === this.currentUser?.email) {
-          console.log('Ignoring own unlock message');
+          const reason: LockReleaseReason | undefined = message.payload.reason;
+          // Do not process if the user himself performed the unlock. A server that predates the
+          // reasons sends none.
+          if (!reason || reason === 'USER') {
+            console.log('Ignoring own unlock message');
+            return;
+          }
+
+          console.warn('Own lock lost:', entityId, reason);
+          this.ownLockLostSubject.next({ entityId, reason });
           return;
         }
 
@@ -167,6 +198,14 @@ export class CollaborationService {
         const locksWithoutUser = locks.filter((l: EntityLock) => l.userEmail !== leftUserEmail);
         this.lockedEntitiesSubject.next(locksWithoutUser);
         console.log('User left project, clearing their locks:', leftUserEmail);
+        break;
+
+      case 'PATCH_REJECTED':
+        // Sent to the whole project; only the author of the rejected changes has something to undo
+        if (message.payload.userEmail === this.currentUser?.email) {
+          const { nodeIds, linkIds } = message.payload;
+          this.patchRejectedSubject.next({ nodeIds, linkIds });
+        }
         break;
     }
   }

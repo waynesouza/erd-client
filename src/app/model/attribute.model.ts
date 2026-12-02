@@ -8,7 +8,7 @@ export interface AttributeModel {
   fk: boolean;
   unique: boolean;
   defaultValue: string;
-  nullable: boolean;
+  notNull: boolean;
   autoIncrement: boolean;
 
 }

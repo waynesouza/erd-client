@@ -44,7 +44,6 @@ export class AuthServiceStub {
   isLoggedIn = false;
   setLoggedIn = jasmine.createSpy('setLoggedIn');
   login = jasmine.createSpy('login').and.returnValue(of({}));
-  register = jasmine.createSpy('register').and.returnValue(of({}));
   logout = jasmine.createSpy('logout').and.returnValue(of({}));
   refreshToken = jasmine.createSpy('refreshToken').and.returnValue(of({}));
 }

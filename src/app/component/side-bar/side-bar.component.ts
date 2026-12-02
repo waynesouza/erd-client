@@ -67,9 +67,8 @@ export class SideBarComponent implements OnInit, OnDestroy {
     });
   }
 
-  isLoginOrRegisterRoute(): boolean {
-    const url: string = this.router.url;
-    return url.includes('/login') || url.includes('/register');
+  isLoginRoute(): boolean {
+    return this.router.url.includes('/login');
   }
 
   buildProjectList(): void {

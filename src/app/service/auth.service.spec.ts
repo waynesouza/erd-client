@@ -121,44 +121,6 @@ describe('AuthService', () => {
     });
   });
 
-  describe('register', () => {
-    it('should POST the registration to /user', () => {
-      const service = makeService(false);
-      const payload = {
-        firstName: 'Ada', lastName: 'Lovelace', email: 'ada@erd.com',
-        password: 'secret', role: 'USER'
-      };
-      let received: unknown;
-
-      service.register(payload).subscribe(r => (received = r));
-
-      const req = httpMock.expectOne(`${BASE_URL}/user`);
-      expect(req.request.method).toBe('POST');
-      expect(req.request.body).toEqual(payload);
-      expect(req.request.withCredentials).toBeTrue();
-      req.flush({ id: 'user-1' });
-
-      expect(received).toEqual({ id: 'user-1' });
-    });
-
-    it('should surface a failure without touching the login state', () => {
-      // register has no pipe, so no tap/catchError arm runs.
-      const service = makeService(true);
-      let status: number | undefined;
-
-      service.register({
-        firstName: 'Ada', lastName: 'Lovelace', email: 'ada@erd.com',
-        password: 'secret', role: 'USER'
-      }).subscribe({ error: err => (status = err.status) });
-      httpMock.expectOne(`${BASE_URL}/user`)
-        .flush(null, { status: 409, statusText: 'Conflict' });
-
-      expect(status).toBe(409);
-      expect(currentLoggedIn(service)).toBeTrue();
-      expect(storageSpy.clean).not.toHaveBeenCalled();
-    });
-  });
-
   describe('logout', () => {
     it('should clean storage and clear the login state on success', () => {
       const service = makeService(true);

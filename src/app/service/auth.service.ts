@@ -1,7 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable, BehaviorSubject, tap, catchError, throwError } from 'rxjs';
-import { RegisterModel } from '../model/register.model';
 import { LoginModel } from '../model/login.model';
 import { StorageService } from './storage.service';
 import { environment } from '../../environments/environment';
@@ -45,10 +44,6 @@ export class AuthService {
         return throwError(() => error);
       })
     );
-  }
-
-  register(register: RegisterModel): Observable<any> {
-    return this.http.post<any>(`${BASE_URL}/user`, register, httpOptions);
   }
 
   logout(): Observable<any> {

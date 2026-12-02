@@ -1,4 +1,4 @@
-<div class="d-flex" *ngIf="!isLoginOrRegister()">
+<div class="d-flex" *ngIf="!isLoginRoute()">
   <div>
     <app-side-bar (sidebarCollapsed)="onSidebarCollapse($event)"></app-side-bar>
   </div>
@@ -7,6 +7,6 @@
   </div>
 </div>
 
-<div *ngIf="isLoginOrRegister()">
+<div *ngIf="isLoginRoute()">
   <router-outlet></router-outlet>
 </div>

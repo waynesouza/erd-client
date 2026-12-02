@@ -108,19 +108,17 @@ describe('AppComponent', () => {
     });
   });
 
-  describe('isLoginOrRegister', () => {
-    ['/login', '/register'].forEach(url => {
-      it(`should be true on ${url}`, () => {
-        spyOnProperty(router, 'url', 'get').and.returnValue(url);
+  describe('isLoginRoute', () => {
+    it('should be true on /login', () => {
+      spyOnProperty(router, 'url', 'get').and.returnValue('/login');
 
-        expect(component.isLoginOrRegister()).toBeTrue();
-      });
+      expect(component.isLoginRoute()).toBeTrue();
     });
 
     it('should be false on an application route', () => {
       spyOnProperty(router, 'url', 'get').and.returnValue('/diagram');
 
-      expect(component.isLoginOrRegister()).toBeFalse();
+      expect(component.isLoginRoute()).toBeFalse();
     });
   });
 

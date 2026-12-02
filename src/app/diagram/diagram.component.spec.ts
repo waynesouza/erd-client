@@ -1134,7 +1134,7 @@ describe('DiagramComponent', () => {
         nodeDataArray: [
           { id: 'e1', key: 'Customer', items: [], location: { x: 10, y: 20 } } as unknown as EntityModel
         ],
-        linkDataArray: [{ from: 'Customer', to: 'Invoice', text: '1:N', toText: '1' }]
+        linkDataArray: [{ id: 'l1', from: 'Customer', to: 'Invoice', text: '1:N', toText: 1 }]
       }));
 
       load();

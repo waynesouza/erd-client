@@ -110,7 +110,10 @@ async function measure(receiverCount, run) {
     pending.set(key, entry);
     senderClient.publish({
       destination: '/app/patch',
-      body: JSON.stringify({ projectId, upsertNodes: [{ id: tableId, key, items: [], location: { x: '0', y: '0' } }] })
+      body: JSON.stringify({
+        projectId,
+        [i === 0 ? 'createdNodes' : 'updatedNodes']: [{ id: tableId, key, items: [], location: { x: '0', y: '0' } }]
+      })
     });
     const deadline = performance.now() + 5000;
     while (entry.arrivals.length < receiverCount && performance.now() < deadline) await sleep(2);

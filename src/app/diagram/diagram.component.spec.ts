@@ -1662,6 +1662,8 @@ describe('DiagramComponent', () => {
   });
 
   describe('handleRemove', () => {
+    beforeEach(() => component.canEdit = true);
+
     it('should drop the entity, its links and the foreign keys pointing at it', () => {
       withDiagram();
       component.entities = [
@@ -1857,6 +1859,17 @@ describe('DiagramComponent', () => {
     });
 
     describe('deleting a selection', () => {
+      it('should be refused to a user without edit rights', () => {
+        component.canEdit = false;
+        component.userRole = 'VIEWER';
+        const before = snapshot();
+
+        component.removeSelection(['users'], ['l1']);
+
+        expect(snapshot()).toBe(before);
+        expect(message()).toContain('view-only access');
+      });
+
       it('should delete what is allowed and list what was left', () => {
         lock('orders');
 
@@ -2072,6 +2085,8 @@ describe('DiagramComponent', () => {
   });
 
   describe('removeRelationship', () => {
+    beforeEach(() => component.canEdit = true);
+
     it('should ignore an unknown relationship', () => {
       withDiagram();
       component.relationships = [relationship()];

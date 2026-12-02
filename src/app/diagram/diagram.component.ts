@@ -603,6 +603,11 @@ export class DiagramComponent implements OnInit, OnDestroy, DiagramRenderHost {
 
   /** Deletes what no other user is editing and tells what was left out, and why. */
   removeSelection(nodeIds: string[], linkIds: string[]): void {
+    if (!this.canEdit) {
+      this.showPermissionDeniedMessage();
+      return;
+    }
+
     this.reportLockConflicts([
       ...nodeIds.flatMap(id => this.removeTable(id)),
       ...linkIds.flatMap(id => this.removeLink(id))

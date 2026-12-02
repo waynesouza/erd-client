@@ -106,6 +106,13 @@ test('CT-04 a viewer cannot change the diagram', async ({ browser }) => {
 
   await expect.poll(() => viewerSession.dialogs.join(' | ')).toContain('view-only access');
   await expect(viewerSession.page.locator('#entityName')).toBeHidden();
+  // So is deleting it. The pause keeps GoJS from counting the click as part of the double click.
+  const refusals = viewerSession.dialogs.length;
+  await viewerSession.page.waitForTimeout(1000);
+  await deleteTable(viewerSession.page, 'table1');
+
+  await expect.poll(() => viewerSession.dialogs.slice(refusals).join(' | ')).toContain('view-only access');
+  expect(await tableKeys(viewerSession.page)).toEqual(['table1']);
   await ownerSession.page.waitForTimeout(3000);
   expect(await tableKeys(ownerSession.page)).toEqual(['table1']);
 });
